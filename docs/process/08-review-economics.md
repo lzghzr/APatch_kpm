@@ -75,18 +75,18 @@
 
 ### R8 交接即提交（检查点提交）
 
-每个角色在**自己拥有的路径**内的产出（报告、回执、交接清单、逐项数据）**一产出即做无签名检查点提交**：
+每个角色在本地 `dev` 分支**自己拥有的路径**内的产出（报告、回执、交接清单、逐项数据）**一产出即做无签名检查点提交**（分支分工见 [01-identity.md](01-identity.md)）：
 
 ```bash
-git add <自己路径内的文件>
+git add -f <自己路径内的报告或清单>   # 普通源码用 git add
 git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"
 ```
 
 理由：未被提交的字节状态**等于不存在**——本轮 v1/v2/v3 三个版本之所以"永久不可核对"，就是它们只存在于工作树。
 每步提交后，任何历史版本都可按提交复算，追加更正退化为"门禁提示 + 一行索引更新"，而不是一张问题单加多轮往返。
 
-边界：只有无签名检查点；不得 `tag`/`push`、不得 `checkout/restore/reset/stash/clean`、不得提交他人拥有的文件；
-交付级签名提交 D 与标签仍只由维护者产出（见 [02-roles.md](02-roles.md) 的「角色检查点提交」）。
+边界：仅限本地 `dev` 无签名检查点（`main` 上不执行 `git add -f`）；不得 `tag`/`push`、不得 `checkout/restore/reset/stash/clean`、不得提交他人文件或 `local/`/`artifacts/`/`metadata/`；
+交付级签名提交 D 仍由维护者在 `main` 产出（见 [02-roles.md](02-roles.md) 的「角色检查点提交」）。
 检查点提交**不是签名**：它证明"某时存在这些字节"，不证明"由该角色撰写"。
 
 配套门禁 `report_version_commits`：`report_versions[]` 中除「当前工作树这一版」（须标 `pending_commit`）外，

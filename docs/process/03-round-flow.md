@@ -19,10 +19,10 @@ git worktree add ../APatch_kpm-dev <完整冻结 SHA>
 
 ## 0.5 交接即提交（检查点提交）
 
-每个角色在自己的路径内产出报告/回执/清单后**立即提交**（无签名检查点）：
+每个角色在本地 `dev` 分支自己路径内产出报告/回执/清单后**立即提交**（无签名检查点；分支分工见 [01-identity.md](01-identity.md)）：
 
 ```bash
-git add <自己路径内的文件>
+git add -f <自己路径内的报告或清单>   # 普通源码用 git add；main 上不执行 git add -f
 git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"
 ```
 

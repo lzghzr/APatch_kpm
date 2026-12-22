@@ -40,6 +40,7 @@ python3 run.py --image B2N-416G_boot.img               # 只对它跑偏移推�
 
 ## 硬规则（违反即返工）
 
+- **分支分工与报告归档**：开发与角色检查点在本地 `dev` 进行（源码用 `git add`，报告/回执/交接清单用 `git add -f`）；`main` 仅保留压平后的公开交付树，`local/`、`artifacts/`、`metadata/` 不入库。详见 [docs/process/01-identity.md](docs/process/01-identity.md)。
 - **不替别人写结论**：发现问题交回对应角色修复；修复者不能自己关闭问题单（由发现方复核关闭）。
   关闭者必须独立于归属方（门禁强制 `closed_by != owner`），`DEV-*` 自检问题也要另一位角色复核。
 - **身份只追加**：构建登记只追加 `builds[]` 与登记人/时间（Developer 通过统一候选构建入口运行；直接 `record` 用于探索）；旧构建记录、已归档产物与

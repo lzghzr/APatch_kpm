@@ -23,7 +23,7 @@
 | Auditor 自建语料 | 可自建**独立**的 kallsyms 提取（不得调用 `kernel_img/offset_harness`），用于降低「语料由 Developer 提供」的同源风险 | 提取产物放 `local/keep/target/kallsyms_audit/`；报告里要说明提取器与实现方无关、并声明残余同源风险 |
 | 语料范围 | 以使用者当前放在 `kernel_img/` 的镜像/符号表为准；harness 取不到符号表时按 **SKIP（未覆盖）** 记录，不算失败、也不算缺陷 | **不得把"本 harness 提取失败"写成"内核不含 kallsyms"**，定性需独立提取器；结论要写明实际语料清单 |
 | Auditor 只读网络 | 可以为上游核对（KernelPatch 导出符号、内核源码）拉取公开仓库与文档 | 仅读；不上传、不外发语料/设备数据；引用外部结论要标 URL 与访问时间 |
-| 角色检查点提交 | 三角色在**自己拥有的路径**内可创建**无签名检查点提交**：`git add <自己的文件> && git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"`；报告/回执/交接清单一产出即提交（见 [08-review-economics.md](08-review-economics.md) R8） | 只允许无签名检查点；不得 `tag`/`push`、不得 `checkout/restore/reset/stash/clean`、不得提交他人拥有的文件；交付级签名提交 D 与标签仍只由维护者产出 |
+| 角色检查点提交 | 三角色在本地 `dev` 分支的**自己拥有的路径**内创建**无签名检查点提交**：源码用 `git add`，报告/回执/交接清单用 `git add -f`，再 `git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"`（见 [01-identity.md](01-identity.md) 与 [08-review-economics.md](08-review-economics.md) R8） | 仅限本地 `dev` 无签名检查点（`main` 上不执行 `git add -f`）；不得 `tag`/`push`、不得 `checkout/restore/reset/stash/clean`、不得提交他人文件或 `local/`/`artifacts/`/`metadata/`；交付级签名提交 D 由维护者在 `main` 产出 |
 | Auditor 版本控制 | 需要改他人文件时走 `git format-patch` 补丁建议；可做自己路径内的无签名检查点提交（见上一行） | 不做签名提交与 `tag`/`push`；不执行 `checkout/restore/reset/stash/clean` |
 | Auditor 设备与密钥 | 真机操作与 superkey 属 Tester/维护者域 | 不碰设备、不读取或落盘密钥/设备标识 |
 
@@ -46,7 +46,7 @@ CI 构建规则（`.github/workflows/build-kpm.yml`）：**只构建「有 Makef
 | 约束 | 内容 |
 | --- | --- |
 | C1 写范围 | 仅 `Auditor/**`、`local/auditor-scratch/**`、`local/keep/target/kallsyms_audit/**`；其余路径只读 |
-| C2 版本控制 | 不 `git add/commit/tag/push`；改他人文件走 `format-patch` 补丁建议 |
+| C2 版本控制 | 可在本地 `dev` 分支对 `Auditor/` 自有报告做无签名检查点提交（`git add -f`）；不做签名提交与 `tag`/`push`；改他人文件走 `format-patch` 补丁建议 |
 | C3 共享工作树 | 不在共享树内构建；不执行 `checkout/restore/reset/stash/clean`；不清 `local/stale/` |
 | C4 结论来源自律 | `tools/identity.py`、`tools/build_candidate.py`、`kernel_img/offset_harness` 的输出不得进结论；运行过必须在报告标注「仅用于定位，未作依据」 |
 | C5 不替别人写结论 | 不写 `metadata/` 结论字段、不改他人报告；可复核并关闭自己发现且由其他角色修复的问题，状态由维护者同步 |

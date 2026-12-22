@@ -47,7 +47,7 @@ local/
 !/kernel_img/README.md
 !/kernel_img/offset_harness/
 
-# 报告太多了，不再入库
+# 报告与本地元数据不进 main 交付树（dev 检查点用 git add -f；见 docs/process/01-identity.md）
 /Auditor/*
 !/Auditor/tools/
 !/Auditor/README.md
