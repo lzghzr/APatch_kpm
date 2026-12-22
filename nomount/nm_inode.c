@@ -602,5 +602,6 @@ static int nm_prepare_inode_engine(void) {
   nm_inode_engine.inode_ops = inode_ops;
   nm_inode_engine.symlink_ops = symlink_ops;
   nm_rule_inode_is_virtual = nm_is_virtual_inode;
+  nm_rule_symlink_supported = symlink_ops ? nm_plain_symlink_source : NULL;
   return 0;
 }

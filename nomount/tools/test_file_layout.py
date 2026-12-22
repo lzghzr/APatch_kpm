@@ -28,6 +28,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / 'nomount/tools'))
     import inspect_target
+    from offset_source import read_offsets
     image = inspect_target.unpack_target(args.image).data
     symbols = {name: offset for offset, kind, name in json.loads(args.symbols.read_text()) if kind in ('t', 'T')}
     values = json.loads(args.reference.read_text())['values']
@@ -107,7 +108,9 @@ static void* lookup(const char* name) {
     source += '\nreturn NULL;\n}\n'
     files = ('nomount/nm_structs.h', 'nomount/nm_offsets.c', 'nomount/nm_btf.c', 'kpm_utils.h')
     source += (root / files[0]).read_text()
-    offset_source = (root / files[1]).read_text().replace('#include "nm_btf.c"', (root / files[2]).read_text())
+    offsets, parts = read_offsets(root / files[1])
+    files += ('nomount/tools/offset_source.py', *(str(p.relative_to(root)) for p in parts))
+    offset_source = offsets.replace('#include "nm_btf.c"', (root / files[2]).read_text())
     source += offset_source.replace('__attribute__((section(".data.re_offsets"), used))', '')
     source += 'static void target(void) { struct_offset.file_inode_ops = 32; struct_offset.file_mapping = 240;\n'
     slots = {'fop_open': 'open', 'fop_release': 'release', 'fop_mmap': 'mmap', 'fop_splice_read': 'splice_read'}

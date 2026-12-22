@@ -2,7 +2,7 @@
 #include "nm_backing_entry.c"
 
 // 管理锁先于命令分派，保持编译顺序。
-#include "nm_control_lock.c"
+#include "control/nm_control_lock.c"
 
 // 命令使用上述管理锁和完整backing引擎。
 #include <hook.h>
@@ -11,11 +11,11 @@
 #include "nm_xattr_write.c"
 #include "nm_xattr_extra.c"
 #include "nm_mutation.c"
-#include "nm_control.c"
+#include "control/nm_control.c"
 // clang-format on
 
 // keyring引用命令分派，最后发布。
-#include "nm_control_key.c"
+#include "control/nm_control_key.c"
 
 int nm_prepare_control_engine(void) {
   if (nm_registered_key_type || nm_inode_engine.inode_ops)

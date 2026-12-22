@@ -16,9 +16,9 @@ static int nm_control_prepare_inodes(void) {
   return rc;
 }
 
-static int nm_control_rules(struct nm_payload* payload, bool add) {
+static int nm_control_rules(struct nm_payload* payload, bool add, size_t buffer_capacity) {
   unsigned int offset = payload->arg1, end = payload->data_size;
-  if (end > sizeof(payload->buffer) || offset > end)
+  if (end > buffer_capacity || offset > end)
     return -EINVAL;
   struct nm_topology_updates updates = {0};
   if (!add)
@@ -84,7 +84,7 @@ static int nm_control_rules(struct nm_payload* payload, bool add) {
   return payload->status;
 }
 
-static int nm_control_list(struct nm_payload* payload) {
+static int nm_control_list(struct nm_payload* payload, size_t buffer_capacity) {
   u32 index = 0, start = payload->arg1;
   unsigned int used = 0;
   int rc = 0;
@@ -109,7 +109,7 @@ static int nm_control_list(struct nm_payload* payload) {
         continue;
       }
       unsigned int head_len = sizeof(struct nm_rule_hdr) + entry->leaf->v_len;
-      unsigned int available = sizeof(payload->buffer) - used;
+      unsigned int available = (unsigned int)(buffer_capacity - used);
       if (head_len > available) {
         if (!used)
           rc = -EOVERFLOW;
@@ -165,7 +165,7 @@ done:
   return rc;
 }
 
-static int nm_execute_payload(struct nm_payload* payload) {
+static int nm_execute_payload(struct nm_payload* payload, size_t buffer_capacity) {
   if (!payload || payload->magic != NOMOUNT_MAGIC_SIG)
     return -EINVAL;
   payload->status = 0;
@@ -181,10 +181,10 @@ static int nm_execute_payload(struct nm_payload* payload) {
       break;
     case NM_CMD_ADD_RULE:
     case NM_CMD_DEL_RULE:
-      rc = nm_control_rules(payload, payload->cmd == NM_CMD_ADD_RULE);
+      rc = nm_control_rules(payload, payload->cmd == NM_CMD_ADD_RULE, buffer_capacity);
       break;
     case NM_CMD_GET_LIST:
-      rc = nm_control_list(payload);
+      rc = nm_control_list(payload, buffer_capacity);
       break;
     case NM_CMD_GET_UIDS:
       nm_uid_list(payload);

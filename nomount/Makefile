@@ -1,4 +1,4 @@
-MYKPM_VERSION := 2.3.0-20261114
+MYKPM_VERSION := 2.4.0-20261221
 KP_DIR ?= ../KernelPatch
 
 include ../kpm_toolchain.mk
@@ -19,7 +19,7 @@ CFLAGS = $(WARN_FLAGS) -O2 -fno-strict-aliasing -fno-PIC -fno-asynchronous-unwin
 INCLUDE_DIRS := . include patch/include linux/include linux/arch/arm64/include linux/tools/arch/arm64/include
 INCLUDE_FLAGS := $(foreach dir,$(INCLUDE_DIRS),-I$(KP_DIR)/kernel/$(dir))
 kpm_sources := nomount.c ../kpm_runtime.c
-headers := $(wildcard nm*.[ch]) ../kpm_utils.h ../patch_offsets.py
+headers := $(wildcard nm*.[ch] offsets/*.[ch] control/*.[ch] backing/*.[ch]) ../kpm_utils.h ../patch_offsets.py
 kpm := $(OUT_DIR)/NoMount_$(MYKPM_VERSION)
 layout_asm := $(OUT_DIR)/out/kpm-layout.S
 link_kpm = $(CC) $(CFLAGS) $(CFLAG) $(MODE_FLAGS) -DMYKPM_VERSION=\"$(MYKPM_VERSION)\" $(INCLUDE_FLAGS) $(kpm_sources)

@@ -23,6 +23,8 @@ static void nm_discard_directory_view(void) {
   nm_discard_operations(nm_owned_dentry_ops);
   nm_virtual_directory_fops = NULL;
   nm_owned_dentry_ops = NULL;
+  nm_rule_inode_is_virtual = NULL;
+  nm_rule_symlink_supported = NULL;
   nm_inode_engine = (struct nm_inode_engine){0};
 }
 

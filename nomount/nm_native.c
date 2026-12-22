@@ -13,6 +13,7 @@ static void kfunc_def(nm_vfree_atomic)(const void*);
 static void* kfunc_def(nm_vzalloc)(unsigned long);
 static bool kfunc_def(nm_capable)(int);
 static void* kfunc_def(nm_memdup_user)(const void __user*, size_t);
+static void* kfunc_def(nm_vmemdup_user)(const void __user*, size_t);
 static int64_t kfunc_def(nm_vfs_setpos)(void*, int64_t, int64_t);
 static int kfunc_def(nm_iterate_dir)(void*, struct nm_dir_context*);
 
@@ -59,6 +60,7 @@ static int nm_prepare_native(void) {
     return -ENOENT;
   NM_NATIVE_LOOKUP(nm_capable, capable);
   NM_NATIVE_LOOKUP(nm_memdup_user, memdup_user);
+  kfunc(nm_vmemdup_user) = (typeof(kfunc(nm_vmemdup_user)))kallsyms_lookup_name_by_suffix("vmemdup_user");
   NM_NATIVE_LOOKUP(nm_vfs_setpos, vfs_setpos);
   NM_NATIVE_LOOKUP(nm_iterate_dir, iterate_dir);
   return 0;
@@ -96,35 +98,87 @@ static int nm_iterate_original(void* file, struct nm_dir_context* ctx, int (*ori
   return original ? original(file, ctx) : -ENOTDIR;
 }
 
-// preparse 收到的是 add_key 已拷入内核的 32/64 位地址载荷。
-static int nm_exchange_payload(const void* data, size_t length, int (*execute)(struct nm_payload*)) {
+static bool nm_command_returns_buffer(u32 cmd) {
+  return cmd == NM_CMD_GET_VERSION || cmd == NM_CMD_GET_LIST || cmd == NM_CMD_GET_UIDS
+         || cmd == NM_CMD_GET_ISOLATED_STATE;
+}
+
+// KernelPatch 的 trace_seq_copy_to_user 拒绝 n > page_size，按 <=4096 B 分片回写兼容全部后端。
+static bool nm_copy_to_user_all(void __user* to, const void* from, size_t len) {
+  size_t offset = 0;
+  while (offset < len) {
+    size_t chunk = len - offset;
+    if (chunk > 4096)
+      chunk = 4096;
+    if (compat_copy_to_user((char __user*)to + offset, (const char*)from + offset, (int)chunk) != (int)chunk)
+      return false;
+    offset += chunk;
+  }
+  return true;
+}
+
+// preparse 收到的是 add_key 已拷入内核的 32/64 位地址载荷或 v24 16 字节多页描述符。
+static int nm_exchange_payload(const void* data, size_t length, int (*execute)(struct nm_payload*, size_t)) {
   if (!kfunc(nm_capable)(21))  // CAP_SYS_ADMIN
     return -EPERM;
-  if (!data || !execute || (length != 4 && length != 8))
+  if (!data || !execute)
     return -EINVAL;
   u64 address = 0;
+  size_t total_size = sizeof(struct nm_payload);
+  bool multipage = false;
   if (length == 4) {
     u32 compat_address;
     memcpy(&compat_address, data, sizeof(compat_address));
     address = compat_address;
-  } else {
+  } else if (length == 8) {
     memcpy(&address, data, sizeof(address));
+  } else if (length == sizeof(struct nm_key_payload)) {
+    struct nm_key_payload desc;
+    memcpy(&desc, data, sizeof(desc));
+    if (desc.flags || desc.total_size < sizeof(struct nm_payload) || desc.total_size > NM_MAX_PAYLOAD)
+      return -EINVAL;
+    address = desc.user_addr;
+    total_size = desc.total_size;
+    multipage = total_size > sizeof(struct nm_payload);
+  } else {
+    return -EINVAL;
   }
   if (!address)
     return -EINVAL;
-  struct nm_payload* payload = kfunc(nm_memdup_user)((const void __user*)(uintptr_t)address, sizeof(*payload));
+  struct nm_payload* payload;
+  if (multipage) {
+    if (!kfunc(nm_vmemdup_user))
+      return -EOPNOTSUPP;
+    payload = kfunc(nm_vmemdup_user)((const void __user*)(uintptr_t)address, total_size);
+  } else {
+    payload = kfunc(nm_memdup_user)((const void __user*)(uintptr_t)address, total_size);
+  }
   if (IS_ERR(payload))
     return PTR_ERR(payload);
   int rc = -EFAULT;
   if (payload->magic != NOMOUNT_MAGIC_SIG)
     goto out;
+  u32 cmd = payload->cmd;
+  size_t capacity = total_size - offsetof(struct nm_payload, buffer);
   payload->status = 0;
-  rc = execute(payload);
+  rc = execute(payload, capacity);
   if (rc && !payload->status)
     payload->status = rc;
-  rc = compat_copy_to_user((void __user*)(uintptr_t)address, payload, sizeof(*payload)) == sizeof(*payload) ? -ECANCELED
-                                                                                                            : -EFAULT;
+  size_t reply_size = total_size;
+  if (multipage) {
+    size_t header = offsetof(struct nm_payload, buffer);
+    if (nm_command_returns_buffer(cmd)) {
+      size_t used = payload->data_size <= capacity ? payload->data_size : capacity;
+      reply_size = header + used;
+    } else {
+      reply_size = header;
+    }
+  }
+  rc = nm_copy_to_user_all((void __user*)(uintptr_t)address, payload, reply_size) ? -ECANCELED : -EFAULT;
 out:
-  kfunc(nm_kfree)(payload);
+  if (multipage)
+    kfunc(nm_kvfree)(payload);
+  else
+    kfunc(nm_kfree)(payload);
   return rc;
 }

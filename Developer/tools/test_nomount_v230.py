@@ -10,14 +10,17 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def function(path, name):
-    source = (ROOT / path).read_text()
+    return function_source((ROOT / path).read_text(), name) + '\n'
+
+
+def function_source(source, name):
     match = re.search(r'(?m)^static [^\n]*\b' + name + r'\([^;]*?\)\s*\{', source)
     assert match, name
     end, depth = match.end(), 1
     while depth:
         depth += (source[end] == '{') - (source[end] == '}')
         end += 1
-    return source[match.start():end] + '\n'
+    return source[match.start():end]
 
 
 PRE = r'''

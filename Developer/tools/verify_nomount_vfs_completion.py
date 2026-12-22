@@ -9,6 +9,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'nomount/tools'))
+from migrate_layout import migrate
+
 TARGETS = ('kernel_mi8-4.9', 'kernel_mi9-4.14', 'kernel_mi10-4.19',
            'kernel_mi11-5.4', 'kernel_android12-5.10')
 WINDOWS = {
@@ -60,7 +63,8 @@ def main():
         symbols = json.loads((out / 'symbols.json').read_text())
         raw = (out / 'Image').read_bytes()
         ref = json.loads((ROOT / 'nomount/local/configs' / (name + '-v4.json')).read_text())
-        offsets = ref['offsets']
+        # 旧 v4 参考表经仓库已有的 46 → 51 字段迁移；保留完整字段断言。
+        offsets = migrate(ref)['offsets']
         def address(fn):
             return symbols[fn] if fn in symbols else symbols[next(n for n in symbols if (
                 n.startswith(fn + '.') or n.startswith(fn + '$')) and not n.endswith('.cfi_jt'))]

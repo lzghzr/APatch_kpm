@@ -49,7 +49,7 @@ static int nm_backing_permission(const struct nm_path* path, int mask) {
   return -EOPNOTSUPP;
 }
 
-#include "nm_permission.c"
+#include "../nm_permission.c"
 
 static int nm_backing_read_permission(const struct nm_path* path) {
   // dentry_open 本身不做 DAC，保留源 mount 对应的原生权限语义。
@@ -115,7 +115,7 @@ static struct dentry* nm_lookup_backing_directory(struct inode* parent, struct d
   if (rule->flags & NM_FLAG_IS_DIR) {
     node = nm_new_directory_node();
     result = node ? nm_materialize_virtual_directory(parent, dentry, rule, node, number) : ERR_PTR(-ENOMEM);
-  } else if ((nm_inode_mode(nm_dentry_inode(rule->r_path.dentry)) & 0170000) == 0120000) {
+  } else if (nm_rule_is_symlink(rule)) {
     result = nm_materialize_symlink(parent, dentry, rule, number);
   } else {
     result = nm_materialize_file(parent, dentry, rule, number);

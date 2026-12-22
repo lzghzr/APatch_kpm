@@ -1,10 +1,10 @@
 # 上游基线与差异
 
 - 仓库：<https://github.com/maxsteeel/nomount>
-- 配套 ZIP 冻结上游：`v2.3.1`，完整提交 `dcd77d03e9912f397a586d7da81694d1628f170e`。
-- KPM 上一轮核对的上游内核提交：`00e7c5d4fdbf1e58decea3522b8eb7207a46d413`。
-- 上游内核版本标记：`NOMOUNT_BASE_VERSION = 23`；KPM 使用协议 23，配套 ZIP 兼容 22/23，保留 v22 的线格式与连接契约。
-- 内核实现：[`kernel/src/nomount.c`](https://github.com/maxsteeel/nomount/blob/00e7c5d4fdbf1e58decea3522b8eb7207a46d413/kernel/src/nomount.c) 与 [`kernel/src/nomount.h`](https://github.com/maxsteeel/nomount/blob/00e7c5d4fdbf1e58decea3522b8eb7207a46d413/kernel/src/nomount.h)。
+- 配套 ZIP 冻结上游：`v2.4.0`，完整提交 `950d2ca6193d26fcd460e39397c31758e04d06ae`。
+- KPM 移植的上游源码对照点：`950d2ca6193d26fcd460e39397c31758e04d06ae`（沿用本地模块化架构与生命周期模型，选择性同步协议与功能变更）。
+- 上游内核版本标记：`NOMOUNT_BASE_VERSION = 24`；KPM 使用协议 24，配套 ZIP 兼容 22/23/24，保留 4 KiB 单页回退与旧驱动兼容。
+- 内核实现：[`kernel/src/nomount.c`](https://github.com/maxsteeel/nomount/blob/950d2ca6193d26fcd460e39397c31758e04d06ae/kernel/src/nomount.c) 与 [`kernel/src/nomount.h`](https://github.com/maxsteeel/nomount/blob/950d2ca6193d26fcd460e39397c31758e04d06ae/kernel/src/nomount.h)。
 - 用户态工具和元模块使用同一冻结提交，控制协议与 KPM 一起核对。KPM业务实现单独维护，管理索引保留独立规则及进程上下文退役；inode持有独立path和目录节点。小对象优先原生slab分配，目录缓存按绑定及属性核对。
 
 上游 README 声明 `kernel/` 为 GPL-2，其余部分为 GPL-3；根目录保留上游 LICENSE。移植文件保留来源与适用许可证。
@@ -19,11 +19,17 @@ Git 子模块位于 `nomount/upstream/nomount`，由父仓库 gitlink 冻结上�
 
 ## 当前差异清单
 
-实现状态核对日期：2026-11-19（Developer）。差异按待处理、已处理、有意保留分类；已处理项另注明候选、复核和验收状态，独立结论引用对应角色的记录。
+实现状态核对日期：2026-12-22（PST，维护者同步验收与三内核实测状态）。差异按待处理、已处理、有意保留分类；已处理项另注明候选、复核和验收状态，独立结论引用对应角色的记录。
 
 下文的角色报告路径标识本地证据，不随 `main` 发布；复核时从本地 `dev` 分支或维护者提供的归档取得。实现范围、验证阶段与已知边界直接列在本清单中。
 
 ### 比较基线
+
+- **2026-12-21：[上游正式版 v2.4.0](https://github.com/maxsteeel/nomount/releases/tag/v2.4.0)** 指向 `950d2ca6193d26fcd460e39397c31758e04d06ae`；相对本地上次评估点 `39ca8983e494986a5b68586073f6803d923434ed` 新增 21 个提交，相对 `v2.3.1` 累计 90 个提交。核心变化为控制协议升至 v24（支持最高 1 MiB 多页批量传输与自动回退）、`nm rule list --mod`、WebUI 驱动检测与外部注入模块管理、M3E 界面及多语言更新。上游 `master` 在 `v2.4.0` 之后另有 5 个提交（`cd1cc93`～`dd2a564`，属 LKM 读路径重构与目录锁调整），本轮未迁入。
+
+- **2026-12-13：[上游 dev 较上次增加 29 个提交](https://github.com/maxsteeel/nomount/compare/30389557eafcbda50bfbe1a671e2f46810d163b9...39ca8983e494986a5b68586073f6803d923434ed)**，从 `3038955` 到 `39ca898`，涉及 5 个文件（+532／−234）。相对 v2.3.1 共 69 个提交；master 仍为 `6849f00`。本地从 `dev` 的 `d08ee5d100d6bad5256ee0c355973e9bea6c6660` 选择性回移 CLI 和启动改动，随后适配 KPM 规则来源软链接与 ZIP 的 LKM 识别。冻结 gitlink 与协议不变。
+
+- **2026-12-09：v2.3.1 之后的增量**。正式版与本地冻结 gitlink 同为 `dcd77d0`；[上游 master](https://github.com/maxsteeel/nomount/commit/6849f00a342b80338fb4398765f75f014dbcd557) 多 1 个提交，[上游 dev](https://github.com/maxsteeel/nomount/compare/dcd77d03e9912f397a586d7da81694d1628f170e...30389557eafcbda50bfbe1a671e2f46810d163b9) 多 40 个提交（含 master 的 1 个），涉及 8 个文件。命令编号、载荷布局和线协议 23 保持不变。直接套用 dev 用户态输入时，原本地补丁会在模块扫描段冲突，本轮在冻结版上选择性回移。
 
 - **2026-11-19：v2.3.1 评估**。本地对照为 `dev` 的 `9786fc731f711d3dd96900ecdcd84396926589db`；起点评估的 ZIP 为 `v2.3.0-20261116`、KPM 为 `2.3.0-20261114`。[上游 v2.3.1](https://github.com/maxsteeel/nomount/releases/tag/v2.3.1) 指向 `dcd77d03e9912f397a586d7da81694d1628f170e`，[相对上一版冻结提交的差分](https://github.com/maxsteeel/nomount/compare/00e7c5d4fdbf1e58decea3522b8eb7207a46d413...dcd77d03e9912f397a586d7da81694d1628f170e) 为 48 个提交、15 个文件（+882／−510）。发布页以较早的 v2.3.0-720 为对照；统一扫描、白化归属、路径引用及主题取色已有落地，不重复计入本轮收益。
 
@@ -34,6 +40,17 @@ Git 子模块位于 `nomount/upstream/nomount`，由父仓库 gitlink 冻结上�
 - 模块 CLI 初版源码：`ed32e6425767ba2a6068efce4eca58d0924800f9`；DEV-106 修复源码：`03ada11138df5bf84f7ad691e622b586f50490f6`；配套 ZIP 版本 `2.3.0-20261115`，KPM 版本仍为 `2.3.0-20261114`。
 - 迁移前查询记录：master 为 `7914458ca71dfa3a8c162fa97fdb69332db7a690`，相对旧冻结提交 `ab93ee32a589ccb021257b3c1f280e058520d844` 仅修正上游 `update.json` 下载 URL；dev 为上述 `611f2420…`。以上为迁移前查询快照。
 
+### v2.4.0 对照
+
+| 范围 | 相对上次评估点（`39ca898`）新增的差异 | 可行性与必要性 |
+| --- | --- | --- |
+| KPM／ZIP：协议 v24 多页载荷 | `db8473f`／`d84235a`／`e24b4cb` 新增 16 字节 `nm_key_payload` 描述符与最高 1 MiB 批量收发，旧驱动自动回退 4 KiB 单页。 | **已适配 KPM 与配套 ZIP**。KPM 侧按 `<= 4096 B` 分片回写兼容 KernelPatch 全部 `compat_copy_to_user` 后端（含 `trace_seq_to_user`），非输出命令仅回写 28 B 头部；缺 `vmemdup_user` 的老内核返回 `-EOPNOTSUPP` 触发 CLI 自动回退。 |
+| KPM：启动随机哈希盐 | `get_random_bytes` 初始化路径哈希盐（`void (*)(void*, size_t)` 匹配 5.18+ 原型），缺失或返回 0 时回退魔数。 | **已适配 KPM**。 |
+| ZIP：CLI 列表与规则过滤 | `a0d30b1` 新增 `nm rule list --mod=<id\|path>`；本轮同时补齐 `ACTION_RULE_LIST`／`ACTION_UID_LIST`／`cmd_module_list` 缓冲区边界校验，并修复 `TST-006`／`TST-007` 同目标目录别名卸载与加载去重。 | **已适配配套 ZIP**，保留 `mods`（含 `root`/`links`）+ `rules` 流式 JSON、DEV-106 重复卸载 `ENOENT` 契约、严格 `EEXIST` 冲突与 DEV-108 标记优先级。 |
+| ZIP：WebUI v2.4.0 | `a0d44bf` 驱动不可用时隐藏模块与排除页签、`b57c942` 外部注入模块显示与热管理、`d18aecb` `ksu.pm`、M3E 样式与 Crowdin 多语言更新。 | **已适配配套 ZIP**，`detectDriver()` 改接 `nm_check_api`（v22/v23/v24），保留首页驱动类型徽标、`nm_dump_rules` 与本地计数逻辑。 |
+| CLI：断链二次重试 | `112955d` 加载遇断链时整模块重扫一轮，依赖吞掉 `EEXIST`。 | **有意不采用**。本地 KPM 已通过 `211804e` 直接将末端软链接（含断链）发布为 `DT_LNK` 规则，且保留严格 `EEXIST` 冲突检测。 |
+| 启动防死循环与 LKM 专项 | `065159f` 启动计数防循环脚本，及 `e338f1b`/`a1fd68b`/`048ce6a`/`82a7f80` 与 `v2.4.0` 后 5 个 LKM 读路径提交。 | **仅记录，不移植**。APatch 自带三次 bootloop 安全模式；LKM sysfs 隐藏、模块卸载与直接读路径重构不适用于 KPM。 |
+
 ### v2.3.1 对照
 
 | 范围 | 相对冻结提交新增的差异 | 可行性与必要性 |
@@ -43,11 +60,32 @@ Git 子模块位于 `nomount/upstream/nomount`，由父仓库 gitlink 冻结上�
 | KPM：VFS 生命周期 | 上游 LKM 改在 `put_super` 恢复操作表，处理恢复期间的回调，延迟释放代理 xattr 表；虚拟对象拒绝文件句柄编码，原生对象继续走原回调。 | **仅记录，不移植。** NoMount KPM 禁止运行时卸载，驻留到重启；KernelPatch 未提供可依赖的卸载拦截。上游 LKM 的卸载与回调恢复流程不纳入本轮。 |
 | KPM：路径及属性正确性 | 规则路径、flag／UID 校验，目录项按实际类型输出，open／write 后刷新代理 inode 尺寸，失效 backing 子项重验证；另有虚拟对象的 rename／hardlink 防护、异步直接 I/O 拒绝及 mmap 标志更新。 | **仅作差异记录。** 本地已有虚拟对象修改防护、异步 I/O 拒绝与 mmap 按位更新；保留固定 backing 身份、旧 FD 和本地错误码。 |
 | KPM：协议与性能 | 控制协议仍为 23，线格式未改；上游规则分页改用桶内游标，扩大叶节点哈希和 UID Bloom，并复用路径哈希、自动父规则及目录叶节点。 | **不需同步升级 KPM**。CLI 从 0 开始并原样回传内核回复的游标；保留本地分页与显式规则可见性，ZIP 回归覆盖 22／23。性能改动无本地负载证据，暂缓。 |
-| 启动、构建与发布 | 上游改启动文件锁、孤儿锁及 UID 失败日志，更新 LKM 启动脚本及构建流程、Kconfig、构建选项、版本与更新源。 | **不随 ZIP 迁入**。继续用现有 KPM 启动和回执方式；Android 17 CLI 发布工具链按 DEV-117 单独处理。 |
+| 启动、构建与发布 | 上游改启动文件锁、孤儿锁及 UID 失败日志，更新 LKM 启动脚本及构建流程、Kconfig、构建选项、版本与更新源。 | **不随 ZIP 迁入**。继续用现有 KPM 启动和回执方式；本地 ZIP 发布 CI 已按 DEV-117 改用 Zig/musl。 |
 
 **迁移前复现**：用旧版 `build_zip.py` 分别处理冻结提交和 v2.3.1 的原始输入。冻结输入的三项生成转换均通过；v2.3.1 的 `cli-module.patch` 有 8／11 个补丁块失败。`nm.c` 与 WebUI 的文本替换仍能执行，但生成版 `readModules()` 还读取 `data.rules`。用两版各自的空列表格式运行该函数：冻结版正常，v2.3.1 抛出 `TypeError: data.rules is not iterable`。这两项为形成候选前的宿主差分证据。
 
 ### 已处理
+
+**维护者验收状态（2026-12-22）**：`2.4.0-20261221` 动态／静态 KPM（`a83ea29`，KernelPatch `0.14.0` / `48c21d79`）与配套 ZIP（`0570e2c`，`nomount-zip-2.4.0-20261221+g7a0c7ca4feb4.zig0.17.1#1`）已完成独立审计与增量审计（`AUD-068`／`AUD-069` 已闭单，本地 `Auditor/reports/2026-12-21-nomount-v240-dev-audit.md`、`2026-12-21-nomount-v240-dev-aud068-069-closure.md`、`2026-12-21-nomount-v240-dev-tst007-incremental-audit.md`）及三内核真机实测通过（4.4 `10/10`、5.15 动态版与 `TST-007` 聚焦复测 `8/8`、6.12 Android 17 `8/8`，本地 `Tester/reports/2026-12-21-nomount-v240-dev-XQ-DQ72-live.md`、`2026-12-21-nomount-tst007-retest.md`、`2026-12-22-nomount-v240-dev-4.4-live.md`、`2026-12-22-nomount-v240-dev-6.12-live.md`），`TST-007` 已关闭；维护者已登记验收并同步 `nomount/release-check.json`。开发自检明细见本地 `Developer/reports/responses/2026-12-21-nomount-v240-dev.md`。
+
+- **控制协议 v24 多页传输与分片回写（KPM `2.4.0-20261221` + ZIP `v2.4.0-20261221`）**：KPM 接入 16 字节 `nm_key_payload` 描述符与 `vmemdup_user`/`kvfree` 路径（最高 1 MiB），通过 `nm_copy_to_user_all()` 按 `<= 4096 B` 分片回写兼容 `trace_seq_to_user` 等全部 KernelPatch 后端，非输出命令仅回写 28 B 头部；缺少 `vmemdup_user` 的内核返回 `-EOPNOTSUPP` 由 CLI 回退 4 KiB 单页。权限不足继续返回 `EPERM`。
+- **路径哈希随机盐（KPM `2.4.0-20261221`）**：`nm_rules.c` 启动时通过 `get_random_bytes`（`size_t` 原型）生成 `nm_hash_salt`，不可用时回退魔数。
+- **v2.4.0 用户态 CLI 与 WebUI 同步（ZIP `v2.4.0-20261221`）**：冻结 gitlink 升至 `v2.4.0`（`950d2ca6`）；接入 `nm rule list --mod`、列表解码边界校验、WebUI 驱动检测（`nm_check_api` v22/v23/v24）与外部注入模块管理；保留 `dev` 既有 `MODULE_DIR`、批量 `--all`、驱动类型徽标、`nm_dump_rules`、DEV-108 标记顺序与严格 `EEXIST`。
+- **`TST-006` / `TST-007` 同目标别名加载与卸载去重（ZIP `v2.4.0-20261221`）**：`nm module load`（及 `--all`）通过 `nm_add_state` 按最深已存在父目录 `(st_dev, st_ino)` + 相对后缀去重不同虚拟路径别名（同模块跳过重复别名、跨模块复用首条虚拟路径干净替换，同时透传同路径与显式规则以保持严格 `-EEXIST` 冲突契约）；`nm module unload`（及 `--all`）改用两阶段 `nm_del_state`——遍历前经 `NM_CMD_GET_LIST` 拉取当前 UID 范围的活动显式规则，按同锚点分组避免重复发送 `DEL` 返回 `-ENOENT`；对未加载规则重复卸载仍发一次 `DEL` 返回 `rc=1`（保持 `DEV-106` 契约），真实删除错误继续上报。
+
+链接与驱动识别的历史实现提交：`0add79b28edc9100f8836bb44113d70d3131cf8d`（开发记录见本地 `Developer/reports/responses/2026-12-13-nomount-rule-symlink.md`）。**维护者记录（2026-12-22）**：规则末端软链接与 `nm_driver_type`（KPM）已随 `2.4.0-20261221` 完成独立审计并在 4.4／5.15／6.12 三内核实测通过；新版无 sysfs LKM 真机识别与 WebView GUI 仍属未覆盖。
+
+- **规则来源末端软链接（KPM 2.3.1-20261213）**：跟进 [211804e](https://github.com/maxsteeel/nomount/commit/211804e1c1ea7b5c365e1c6c24bec4c47b91f7cf)。普通规则绑定链接本身，枚举报 `DT_LNK`，相对目标从虚拟父目录解析，断链可以发布。复用 KPM 的链接回调、权限检查和独立路径引用；未确认的链接类型在发布前拒绝。目录专用规则的例外见下方。
+- **新版 LKM 识别（ZIP v2.3.1-20261213）**：适配 [510c4ac](https://github.com/maxsteeel/nomount/commit/510c4acea6f66c9aaf2b899f13dd58011f5218ed)。接口已连接且无 KPM 标识时，若 sysfs 模块目录已移除，可用 `/proc/modules` 唯一有效的 `nomount` Live 行确认 LKM。目录在但版本不可读或冲突仍显示类型未知；内建仍需版本与模块状态证据。协议号和构建计数不用于推断类型。
+
+本轮批量操作与扫描优化的实现提交：`937c42d589a6307ebb43eca4d0249dec3c7071c6`。ZIP 候选身份及验证范围见本地 `Developer/reports/responses/2026-12-13-nomount-module-batch.md`。
+
+- **批量加载与撤销（ZIP v2.3.1-20261213）**：回移 [3ce4299](https://github.com/maxsteeel/nomount/commit/3ce4299c32bf8034ea14f032e24e807c983e485b)。`metamount.sh` 恢复 UID 配置后只调用一次 `module load --all`，保留 `MODULE_DIR` 和本地开机回执。加载、撤销均支持 `--only` 和 `--targets`，按名称处理启用模块，逐模块发送尾批；一次调用只探测一次协议，单项失败继续处理并汇总报错。撤销在同次命令内按虚拟路径去重，单模块入口仍可显式处理停用模块。
+- **模块扫描（同一 ZIP）**：采用默认遍历的绝对路径直装、目录项名称追加、opaque 目录流复用及[同分区别名去重](https://github.com/maxsteeel/nomount/commit/4df2637a9d9ea001fdab9e00eb45717efefd7611)。仅在同一轮也会遍历顶层分区且别名解析到该根时，加载／撤销跳过 `system/<分区>` 链接；只选 `system` 仍处理。显式目标和手动规则保持路径解析。上述两项已随 `2.4.0-20261221` 完成独立审计与 4.4／5.15／6.12 三内核实测。
+
+- **WebUI 手动规则转储**：设置页「立即转储规则」和开机脚本共用本地 `nm_dump_rules`（`common.sh` 保留 `dump_all_rules_logcat` 兼容包装）。仅查询当前规则并写入 logcat；查询或写日志失败时显示失败，不修改规则。已随 `2.4.0-20261221` 完成独立审计并在 4.4／5.15 实机读回验证（6.12 命令返回 0，logcat 读回受系统日志策略限制；WebView 按钮交互未实机覆盖）。
+- **软链接环（ZIP v2.3.1-20261209）**：回移上游 [de16944](https://github.com/maxsteeel/nomount/commit/de169447046b5c49d27c6a227d11a6895e6a7ec3) 的跳过语义。模块扫描遇到循环别名时输出转义后的路径并跳过该项，同批次的正常项继续处理；权限和 I/O 错误仍按原契约上报。load/unload 使用同一遍历与白化规则，列表不串入告警。手动指定一个不能解析的模块根仍报错。保留 v22/23、分区映射、JSON 格式、DEL 去重和已成功规则。
+- **首页驱动类型（ZIP v2.3.1-20261209，本地适配）**：连接状态还是版本与隔离 UID 的只读探测；仅在当前探测有证据时标注 KPM、LKM 或内建，证据不足显示类型未知。不缓存类型，不影响安装、开机或 KPM 协议。
 
 - **v2.3.1 配套 ZIP（Developer 更新）**：冻结用户态及 WebUI 输入至 v2.3.1，ZIP 版本为 `v2.3.1-20261119`；KPM 保持 `2.3.0-20261114`。采用路径与参数校验、首页和模块列表复用、应用列表缓存等上游变更；保留原列表 JSON 和本地标记、批次及协议契约。CLI 与 WebUI 适配绑定到同一冻结输入。Zig/musl 候选已通过 CLI 回归和实际 ZIP 的浏览器自检；实例、哈希及验证边界见开发记录（本地 `Developer/reports/responses/2026-11-19-nomount-v231-zip.md`）。独立审计与设备验证待对应角色执行。
 
@@ -76,23 +114,30 @@ Git 子模块位于 `nomount/upstream/nomount`，由父仓库 gitlink 冻结上�
 
 2026-11-16 选定的上游增量已完成。DEV-111 与 ZIP dev 迁移的状态见上文；既有候选身份及交接见开发回执（本地 `Developer/reports/responses/2026-11-15-nomount-documentation-closeout.md`）。
 
-**后续验证**：ZIP 候选按冻结提交、构建实例和产物身份交独立审计及目标实测；继续在本清单记录复核结果。
+**剩余未覆盖与后续验证（2026-12-22 维护者记录）**：`2.4.0-20261221` 动态版 KPM 与配套 ZIP `g7a0c7ca4feb4#1` 已完成独立审计与 4.4／5.15／6.12（Android 17）三内核真机验收，[nomount/release-check.json](release-check.json) 已同步更新。尚未覆盖的边界包括：`#27` 4.19 实机验证（`XQ-AT52` 基线 `pstore` 含 `Call trace` 依 C4 停测）、静态基线模板特化件实机测试、新版无 sysfs LKM 真机识别、APatch WebView 图形界面点击交互，以及 `trace_seq_to_user`／`bits_to_user` 实机复制后端。
 
-- **DEV-117 发布 CLI**：维护者已确认 NDK 发布件在 Android 17 因 Bionic TLS 对齐无法执行；官方发布改用既有 Zig/musl 内层字节。Developer 已实现安装可执行探测与分层报错，并提供 Zig 出件／发布门禁补丁；CI 采纳、发布资产核对及 Android 17 候选实测待对应角色完成。
+- **DEV-117 发布 CLI（当前状态：`fixed`）**：[发布 CI](../.github/workflows/build-kpm.yml) 已使用 Zig 0.17.1／musl 构建静态 `bin/nm`，上传前用 `check_release_zip.py` 核对 [release-check.json](release-check.json) 中已登记为 `device-tested` 的字节。配套 ZIP `2.4.0-20261221`（`g7a0c7ca4feb4#1`）已完成 Android 17（`6.12.69`）真机执行验证并同步至发布清单；发版后核对 GitHub Release 实际下载的 ZIP 内 `bin/nm` 与已验收字节一致后关闭。
 
-- **WebUI 手动规则转储**：上游按钮从 common.sh 调用 `dump_all_rules_logcat`，本地只提供 `nm_dump_rules`，该入口尚待适配。开机 metamount 已直接调用本地函数；本轮 ZIP 收录清理不改运行脚本或 WebUI，手动入口需另行修复、复核与实测。
-
-当前 KPM 的 static 模板验收及最终交付手续归维护者；dynamic 已验收，实机覆盖限 XQ-DQ72／5.15.189，4.4／6.12 未被本轮测试覆盖。
+此前异步退役候选的 dynamic 已验收，实机覆盖限 XQ-DQ72／5.15.189，4.4／6.12 未覆盖；其 static 模板验收及最终交付手续归维护者。该结论不覆盖本轮末端软链接候选。
 
 原联合实验的收益、代价与选择过程保留在采纳记录（本地 `Developer/reports/2026-11-15-nomount-perf-decision.md`）；新候选的差分确认（本地 `Developer/reports/2026-11-15-nomount-async-confirmation.md`）区分本次 ADD 未复现、原序列归因未定及 p99 尾部差异。读路径绝对耗时受原生对照漂移影响，未据此宣布提速。
 
 ### 有意保留的差异
 
+- **扫描、列表与冲突（2026-12-21）**：不引入上游整目录缓存、`.remove` 优先策略及 `112955d` 二次重扫（其依赖吞掉 `EEXIST`；本地 KPM 已通过 `211804e` 直接支持断链发布）；沿用已验收的 DEV-108 标记顺序，流式处理首个内容项。本地 WebUI 仍消费完整 `links` 与 `rules` 并兼容外部注入模块计数。上游 [43d7b9a](https://github.com/maxsteeel/nomount/commit/43d7b9a4de4ff73708353a394f22236dd0844c86) 在模块加载时容忍 `EEXIST`；本地此错误还可能是显式规则范围冲突，不能当作成功。
+- **启动防死循环脚本**：不迁入上游 `065159f` 的开机计数停用脚本；APatch 原生自带三次 bootloop 安全模式。
+- **链接物化与目录别名**：不复制 LKM 的 `i_link` 指针。模块扫描按原约定进入目录链接；`OPAQUE`（含非空 `.replace`）仍跟随来源并要求真实目录。普通规则即使链接指向目录也保留链接。
+- **控制错误码**：KPM 权限不足仍返回 `EPERM`，不跟随上游改为 `ENODEV`。
+- **内核查找与生命周期**：上游 [0dc8b24](https://github.com/maxsteeel/nomount/commit/0dc8b24d025e88279bea53b846260cfde1c531ed) 避免在已有虚拟目录下查找原生父目录，本地已有 `nm_topology_has_directory_ancestor`。该变化不等待用户解锁或存储挂载。保留本地 inode／路径引用、属性与权限检查、哈希、枚举游标、缓存失效和 RCU 退役模型；不照搬 LKM 的缓存与直接调用优化或卸载屏障。
+
+- **v2.3.1 之后的 KPM／LKM 差异**：master [#129](https://github.com/maxsteeel/nomount/commit/6849f00a342b80338fb4398765f75f014dbcd557) 解包虚拟 backing，dev 又调整 backing 替换后的重绑定；本地仍拒绝虚拟 backing、保留固定对象与旧 FD。上游 [#131](https://github.com/maxsteeel/nomount/commit/5f33211ea464a8e8b5fe7c22b79787dcc4f494e9)、[#133](https://github.com/maxsteeel/nomount/commit/c803cbf0ad2c2dce695cece50259c16d0a84361c) 和 [ADD 后失效缓存](https://github.com/maxsteeel/nomount/commit/30389557eafcbda50bfbe1a671e2f46810d163b9) 已有本地对应机制：backing 子项用 `vfs_path_lookup`，原生父目录持完整 `path`，拓扑发布后通过 `nm_topology_invalidate` 失效相关缓存。保留本地实现。
+- **dev 的编译适配与读路径**：旧内核的 statx 回移修复 LKM 编译形参，Android 17／6.18 的符号命名空间解决 LKM 导入；本地用目标证据确认 ABI。节点合并、readdir 和 dentry 快路径、whiteout、只读共享 mapping／ioctl、`S_PRIVATE` 与 inode 属性改动涉及本地文件权限或生命周期，按具体目标和回归单独评估。本轮不替换 KPM 实现。上游启动锁、安装清除停用标记和 LKM 加载脚本继续与本地元模块分开维护。
+
 - **启动锁与回执**：上游新增 flock→mkdir 锁及孤儿锁清理；本地 KPM 配套没有 flock／LKM 装载锁，保留当前启动与开机回执流程，不引入对应清锁机制。信号处理不扩大为清空成功规则。
 - **固定 backing 身份**：删除或同名重建不自动换源，须删除规则再添加；上游会重新绑定。现有 FD 和 inode 保持原对象。
 - **虚拟对象修改保护**：本地在公共 security_inode 前置入口拒绝相关 unlink、rmdir、link、rename；不以删除虚拟文件隐式删除规则，原生对象照常处理。
 - **文件系统支持边界**：kernfs 和 debugfs／tracefs／bpffs／securityfs 拒绝建立代理；tmpfs 拒绝新建虚拟 inode，保留原生目录内直接 WHITEOUT。扩展支持须先完成对应生命周期适配。
-- **配套协议与失败范围**：ZIP 接受已核对的 22/23；默认规则 UID 排除、成功规则保留及错误汇总继续沿用本地契约。普通运行日志仍写 `nomount.log`，规则转储另外接 logcat。
+- **配套协议与失败范围**：ZIP 接受已核对的 22/23/24（v24 启用多页批量，旧驱动自动回退 4 KiB 单页）；默认规则 UID 排除、成功规则保留及错误汇总继续沿用本地契约。普通运行日志仍写 `nomount.log`，规则转储另外接 logcat。
 - **删除不存在的规则**：上游 DEL 对不存在的路径或 UID 范围返回 0；本地返回 `ENOENT`，供调用者区分匹配删除与未匹配。DEV-106 的 CLI 去重按此契约适配，DEV-107 保持该返回值。
 - **虚拟来源错误码**：拒绝已有 NoMount 虚拟 inode 作为 backing 时，本地返回 `ELOOP` 表示递归来源，上游返回 `EINVAL`；拒绝范围均按虚拟 inode 身份判断。
 - **规则范围扩展**：本地允许默认规则携带 UID 排除，显式规则相同 UID 范围但排除集合不同时返回 `EEXIST`；上游默认范围排除校验不同、同范围采用替换。自动父规则按来源标记允许升级，显式规则继续按此契约判断冲突。
@@ -108,6 +153,9 @@ Git 子模块位于 `nomount/upstream/nomount`，由父仓库 gitlink 冻结上�
 
 ## KPM 移植与配套适配
 
+- 2026-12-15：根据 [kduyxqlc 在 #27 提供的样本分析](https://github.com/lzghzr/APatch_kpm/issues/27#issuecomment-7745338781)，
+  KPM 动态版适配另一组控制入口寄存器分配，以及源锁缺少证据时的扩展属性只读路径。仅在删除、列举两条调用链同时通过核对时接入。
+  这是 KPM 本地兼容处理，配套 ZIP、协议和静态布局沿用原约定。
 - 2026-10-22：参照上游 `6564660d0d8b4e636676649573d63115ddcf3958` 和
   `e240bb031820fd3f7de5dadb007281b33bb70634`，修正 dentry 操作表与标志的发布顺序。
   KPM 保留自身完整操作表快照及驻留生命周期。

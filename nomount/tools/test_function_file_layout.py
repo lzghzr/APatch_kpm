@@ -25,6 +25,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / 'nomount/tools'))
     import inspect_target
+    from offset_source import read_offsets
     image = inspect_target.unpack_target(args.image).data
     reference = json.loads(args.reference.read_text())
     assert reference['image_sha256'] == digest(args.image.read_bytes())
@@ -44,11 +45,12 @@ def main():
         entries[name] = {'offset': at, 'count': count, 'words': list(struct.unpack('<' + 'I' * count, raw)),
                          'sha256': digest(raw)}
     utils = (root / 'kpm_utils.h').read_text().split('// instruction\n', 1)[1].rsplit('#endif', 1)[0]
-    source = (root / 'nomount/nm_offsets.c').read_text()
+    source, parts = read_offsets(root / 'nomount/nm_offsets.c')
     prefix = source.split('// int保留', 1)[0].replace('__attribute__((section(".data.re_offsets"), used))', '')
-    functions = source.split('#include "nm_btf.c"\n', 1)[1].split('static int nm_scalar_copy', 1)[0]
-    validation = source.split('static int nm_validate_file_offsets', 1)[1].split('#ifndef CONFIG_KPM_BASELINES', 1)[0]
-    validation = 'static int nm_validate_file_offsets' + validation
+    prefix += source[source.index('static int nm_file_path_offset'):
+                     source.index('static const struct nm_file_io_callbacks* nm_file_io(')]
+    functions = source[source.index('static bool nm_load('):source.index('static int nm_scalar_copy(')]
+    validation = source[source.index('static int nm_validate_file_offsets'):source.index('#ifdef CONFIG_KPM_BASELINES')]
     route = source.split('static int nm_prepare_file_layout(void)', 1)[1].split('static int nm_prepare_inode_layout', 1)[0]
     route = 'static int nm_prepare_file_layout(void)' + route
     c = r'''
@@ -181,6 +183,7 @@ int main(void) {
     (args.output / 'run.log').write_text(result.stdout + result.stderr)
     result.check_returncode()
     files = ['nomount/nm_offsets.c', 'nomount/nm_structs.h', 'kpm_utils.h', 'nomount/tools/test_function_file_layout.py']
+    files += ['nomount/tools/offset_source.py', *(str(p.relative_to(root)) for p in parts)]
     receipt = {'scope': 'Developer production function extraction on real target words; query routing uses API fixture; no native calls or complete initialization proof',
                'image_sha256': reference['image_sha256'], 'kernel_sha256': reference['kernel_sha256'],
                'reference_sha256': digest(args.reference.read_bytes()), 'symbols_sha256': digest(args.symbols.read_bytes()),

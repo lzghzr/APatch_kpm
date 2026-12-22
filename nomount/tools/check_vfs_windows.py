@@ -18,6 +18,11 @@ import json
 from pathlib import Path
 import re
 
+if __package__:
+    from .offset_source import read_offsets
+else:
+    from offset_source import read_offsets
+
 
 ROOT = Path(__file__).resolve().parents[2]
 # 三个目标锚点；前两个包含仍在调用的旧识别器。
@@ -134,8 +139,9 @@ def main():
     parser.add_argument("--json", action="store_true", help="将完整定位结果输出到标准输出")
     args = parser.parse_args()
     try:
-        results = scan_source(args.source.read_text())
-    except (OSError, UnicodeError) as exc:
+        source, _ = read_offsets(args.source)
+        results = scan_source(source)
+    except (OSError, ValueError) as exc:
         parser.exit(1, f"ERROR: 无法读取源码（{type(exc).__name__}）\n")
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

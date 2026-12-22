@@ -100,7 +100,7 @@ def batches(path):
                 vlen = struct.unpack_from('<H', data, off+16)[0]
                 body += data[off:off+18+vlen]
                 off += 18+vlen
-        assert off == end and len(body) <= 4068
+        assert off == end and len(body) <= 1048548
         result.append((cmd, body))
     return result
 
@@ -162,9 +162,11 @@ def main():
             cases.append({'case':label+'-'+command, 'records':len(rows), 'batches':len(wire)})
             for cmd, body in wire:
                 code += ['{ static const unsigned char bytes[]={'+','.join(map(str,body))+'};',
-                         'struct nm_payload p={.magic=NOMOUNT_MAGIC_SIG,.cmd=%d,.data_size=sizeof(bytes)};'%cmd,
-                         'memcpy(p.buffer,bytes,sizeof(bytes));int rc=nm_execute_payload(&p);',
-                         'if(rc)fprintf(stderr,"batch status %d offset %u\\n",rc,p.arg1); assert(!rc); }']
+                         'size_t cap=sizeof(bytes)>4068?sizeof(bytes):4068;',
+                         'struct nm_payload *pp=calloc(1,offsetof(struct nm_payload,buffer)+cap);assert(pp);',
+                         'pp->magic=NOMOUNT_MAGIC_SIG;pp->cmd=%d;pp->data_size=sizeof(bytes);'%cmd,
+                         'memcpy(pp->buffer,bytes,sizeof(bytes));int rc=nm_execute_payload(pp, cap);',
+                         'if(rc)fprintf(stderr,"batch status %d offset %u\\n",rc,pp->arg1); free(pp); assert(!rc); }']
             if command == 'load':
                 code += ['struct nomount_rule *r=selected("/system/etc/both",%d);'%uid,
                          'assert(r&&(r->flags&NM_FLAG_OPAQUE)&&!r->automatic_parent);nm_rule_put(r);',

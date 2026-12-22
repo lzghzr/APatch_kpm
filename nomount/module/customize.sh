@@ -26,7 +26,7 @@ if ! nm_check_cli; then
 fi
 if ! nm_check_api; then
     ui_print "! 无法连接 NoMount。"
-    abort "! 需要 v22 或 v23 控制接口及隔离 UID 查询。升级时先安装本 ZIP，再安装或嵌入新 KPM 并重启；请检查驱动版本和安装日志。"
+    abort "! 需要 v22、v23 或 v24 控制接口及隔离 UID 查询。升级时先安装本 ZIP，再安装或嵌入新 KPM 并重启；请检查驱动版本和安装日志。"
 fi
 ui_print "- NoMount 已连接，驱动版本：$NM_DRIVER_VERSION"
 

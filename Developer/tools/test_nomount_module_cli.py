@@ -26,6 +26,7 @@ PRE=r'''
 #include <sys/xattr.h>
 #include <time.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 static int fixture_stat(const char*p,struct stat*s){
  if(!strcmp(p,"/system")||!strcmp(p,"/vendor")){memset(s,0,sizeof(*s));s->st_mode=S_IFDIR|0755;return 0;}
@@ -64,11 +65,12 @@ static ssize_t fixture_fgetxattr(int fd,const char*n,void*v,size_t z){
 #define getxattr(...) fixture_getxattr(__VA_ARGS__)
 #undef PATH_MAX
 struct nm_payload;
-static int fixture_send(struct nm_payload*);
+static int fixture_send(struct nm_payload*, size_t);
 '''
 POST=r'''
 static unsigned batches;
-static int fixture_send(struct nm_payload*p){
+static int fixture_send(struct nm_payload*p, size_t total_size){
+ (void)total_size;
  if(p->magic!=NOMOUNT_MAGIC_SIG)abort();
  if(p->cmd==NM_CMD_GET_VERSION){const char*v=getenv("VERSION");if(!v)v="23";
  p->data_size=strlen(v);memcpy(p->buffer,v,p->data_size);return 0;}
@@ -99,7 +101,7 @@ def function_span(s,name):
 
 def build(out):
  h=build_zip.adapt_cli_header((ROOT/'nomount/upstream/nomount/userspace/src/nm.h').read_text())
- a,b=function_span(h,'nm_send_payload');h=h[:a]+'static int nm_send_payload(struct nm_payload*p){return fixture_send(p);}\n'+h[b:]
+ a,b=function_span(h,'nm_send_payload');h=h[:a]+'static int nm_send_payload(struct nm_payload*p, size_t total_size){return fixture_send(p, total_size);}\n'+h[b:]
  h=h[h.index('/* --- DEFS --- */'):].replace('#endif // #ifndef NM_H','')
  h=h.replace('static const char *modules_dir = "/data/adb/modules";', 'const char *modules_dir = getenv("MODULES");')
  c=build_zip.adapt_cli((ROOT/'nomount/upstream/nomount/userspace/src/nm.c').read_text()).replace('#include "nm.h"','')
@@ -156,8 +158,31 @@ def main():
  r,deleted=call('unload',['module','unload',str(mod),'--uid-excluded','100-200']);assert set(bypath)<={v['v'] for v in deleted}
  assert all(v['deny']==100 and v['deny_end']==200 for v in deleted)
  (mod/'system/cycle').symlink_to('.',target_is_directory=True)
- r,rows=call('cycle',['module','load',str(mod)],1);assert '/vendor/end' in {v['v'] for v in rows};assert len(rows)<200
- call('cycle-unload',['module','unload',str(mod)],1);(mod/'system/cycle').unlink()
+ # de16944: 环路跳过且告警。保留非循环项、批次和失败传播的原有断言。
+ r,rows=call('cycle',['module','load',str(mod)],0);assert '/vendor/end' in {v['v'] for v in rows};assert len(rows)<200
+ assert 'skipping symlink loop:' in r.stderr and r.stderr.splitlines()[-1]=='nm_load_status=0'
+ call('cycle-unload',['module','unload',str(mod)],0)
+ (mod/'system/loop-a').symlink_to('loop-b')
+ (mod/'system/loop-b').symlink_to('loop-a')
+ (mod/'system/loop\nnm_load_status=1').symlink_to('loop-a')
+ (mod/'product').symlink_to('product')
+ (modules/'root-loop').symlink_to('root-loop')
+ for action in ('load','unload'):
+  r,rows=call('mixed-cycles-'+action,['module',action,str(mod)])
+  assert {v['v'] for v in rows}==set(bypath)
+  assert len(rows)==len(bypath)
+  assert r.stderr.count('skipping symlink loop:')==5
+  assert 'loop\\u000anm_load_status=1"' in r.stderr
+  assert r.stderr.splitlines()[-1]==f'nm_{action}_status=0'
+ r,_=call('mixed-cycles-list',['module','list','--json'])
+ assert json.loads(r.stdout)['mods'][0]['hasInjectable']
+ assert r.stderr.count('skipping symlink loop:')==6
+ r,rows=call('cycle-and-scan-error',['module','load',str(mod)],1,SCAN_FAIL='1')
+ assert '/vendor/end' in {v['v'] for v in rows}
+ assert 'skipping symlink loop:' in r.stderr and r.stderr.splitlines()[-1]=='nm_load_status=1'
+ call('explicit-loop-root',['module','load',str(modules/'root-loop')],1)
+ for path in [mod/'system'/name for name in ('cycle','loop-a','loop-b','loop\nnm_load_status=1')]+[mod/'product',modules/'root-loop']:
+  path.unlink()
  for i in range(65):file(modules/f'mod{i:03}'/'system/etc/x');file(modules/f'mod{i:03}'/'module.prop',f'name=Module {i}\n')
  page=out/'page';v=b'/system/relative';real=str(mod/'system/relative').encode();page.write_bytes(struct.pack('<IIIIIHH',0,0,0,0,0,len(v),len(real))+v+real)
  r,_=call('list',['module','list','--json'],RULE_PAGE=str(page));data=json.loads(r.stdout);data['links']=[dict(link,modId=m['modId']) for m in data['mods'] for link in m['links']];assert len(data['mods'])==66
@@ -170,6 +195,7 @@ def main():
  r,rows=call('target-whitespace',['module','load',str(mod),'--targets= \tvendor\n ']);assert {v['v'] for v in rows}=={'/vendor/end'}
  call('list-error',['module','list','--json'],1,RULE_PAGE=str(page),LIST_ERROR='1')
  call('list-malformed',['module','list','--json'],1,LIST_MALFORMED='1')
- call('unknown-protocol',['module','load',str(mod)],1,VERSION='24')
+ call('protocol-24',['module','load',str(mod)],0,VERSION='24')
+ call('unknown-protocol',['module','load',str(mod)],1,VERSION='25')
  (out/'receipt.json').write_text(json.dumps({'scope':'Developer host production CLI; native keyring, Android xattr and stat boundaries are fixtures','cases':cases},ensure_ascii=False,indent=2)+'\n');print('PASS',len(cases),'module CLI cases')
 if __name__=='__main__':main()

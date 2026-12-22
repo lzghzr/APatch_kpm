@@ -30,7 +30,7 @@ static int request_rule(bool add, const char *path, unsigned flags, unsigned uid
     header=sizeof(h);memcpy(p.buffer,&h,header);p.data_size=header+strlen(path);
   }
   memcpy(p.buffer+header,path,strlen(path));
-  int rc=nm_execute_payload(&p);
+  int rc=nm_execute_payload(&p, sizeof(p.buffer));
   if(rc)fprintf(stderr,"%s %s: %d\n",add?"ADD":"DEL",path,rc);
   return rc;
 }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Wire layout from maxsteeel/nomount kernel/src/nomount.h,
- * v22 bf1847f98fed382369c43bfd652cd93774b9b8e3; unchanged in
- * v23 ab93ee32a589ccb021257b3c1f280e058520d844, checked 2026-11-14. */
+ * v22 bf1847f98fed382369c43bfd652cd93774b9b8e3; v23 ab93ee32a589ccb021257b3c1f280e058520d844;
+ * v24 multipage descriptor 950d2ca6193d26fcd460e39397c31758e04d06ae, checked 2026-12-21. */
 #ifndef __NM_PROTOCOL_H
 #define __NM_PROTOCOL_H
 
@@ -10,10 +10,10 @@
 #ifdef MYKPM_VERSION
 #define NM_KPM_VERSION MYKPM_VERSION
 #else
-#define NM_KPM_VERSION "2.2.0-20261108"
+#define NM_KPM_VERSION "2.4.0-20261221"
 #endif
 #endif
-#define NM_CONTROL_VERSION "23 (KPM " NM_KPM_VERSION ")"
+#define NM_CONTROL_VERSION "24 (KPM " NM_KPM_VERSION ")"
 
 enum nm_command {
   NM_CMD_UNSPEC = 0,
@@ -41,6 +41,14 @@ struct nm_payload {
   char buffer[4068];
 } __attribute__((packed));
 
+struct nm_key_payload {
+  u64 user_addr;
+  u32 total_size;
+  u32 flags;
+} __attribute__((packed));
+
+#define NM_MAX_PAYLOAD (1024U * 1024U)
+
 struct nm_rule_hdr {
   u32 flags;
   u32 uid;
@@ -61,6 +69,7 @@ struct nm_del_hdr {
 
 _Static_assert(sizeof(struct nm_payload) == 4096, "NoMount payload ABI");
 _Static_assert(offsetof(struct nm_payload, buffer) == 28, "NoMount payload header ABI");
+_Static_assert(sizeof(struct nm_key_payload) == 16, "NoMount v24 key descriptor ABI");
 _Static_assert(sizeof(struct nm_rule_hdr) == 24, "NoMount v22/v23 rule header ABI");
 _Static_assert(sizeof(struct nm_del_hdr) == 18, "NoMount v22/v23 deletion header ABI");
 

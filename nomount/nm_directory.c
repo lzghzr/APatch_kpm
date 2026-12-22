@@ -299,6 +299,8 @@ static struct dentry* nm_directory_lookup(struct inode* parent, struct dentry* d
       result = nm_inode_engine.materialize_directory
                    ? nm_inode_engine.materialize_directory(parent, dentry, rule, child_node, number)
                    : ERR_PTR(-EOPNOTSUPP);
+    else if (nm_rule_is_symlink(rule))
+      result = nm_materialize_symlink(parent, dentry, rule, number);
     else
       result = nm_materialize_file(parent, dentry, rule, number);
     nm_directory_node_put(child_node);

@@ -100,8 +100,7 @@ static void flush_callbacks(void) {
   assert(!depth);
   while (queued) { struct rcu_head* head = queue[--queued]; head->func(head); }
 }
-static int host_path(const char* name, unsigned int flags, struct nm_path* result) {
-  assert(flags == 1);
+static int host_resolve(const char* name, struct nm_path* result) {
   assert(!depth);
   if (path_error) return path_error;
   result->mnt = (void*)123;
@@ -110,6 +109,12 @@ static int host_path(const char* name, unsigned int flags, struct nm_path* resul
   else if (!strcmp(name, "/data/negative")) result->dentry = &negative_dentry;
   else return -ENOENT;
   path_refs++; return 0;
+}
+static bool expect_directory_lookup;
+static int host_path(const char* name, unsigned int flags, struct nm_path* result) {
+  if (expect_directory_lookup) assert(flags == 1);
+  else assert(flags == 0);
+  return host_resolve(name, result);
 }
 static void host_path_get(const struct nm_path* path) {
   assert(path->mnt == (void*)123 && path->dentry && !depth);
@@ -147,7 +152,9 @@ static void check_rule_paths(void) {
   assert(PTR_ERR(nm_alloc_rule(NULL, 0, 0, 0)) == -EINVAL);
   assert(PTR_ERR(nm_alloc_rule("relative", 8, 0, 0)) == -EINVAL);
   assert(PTR_ERR(nm_alloc_rule("/data\0file", 10, 0, 0)) == -EINVAL);
+  expect_directory_lookup = true;
   assert(PTR_ERR(nm_alloc_rule("/data/file", 10, NM_FLAG_OPAQUE, 0)) == -ENOTDIR);
+  expect_directory_lookup = false;
   assert(PTR_ERR(nm_alloc_rule(NULL, 0, NM_FLAG_VIRTUAL_DIR, 0)) == -EINVAL);
   assert(PTR_ERR(nm_alloc_rule(NULL, 0, NM_FLAG_IS_DIR|NM_FLAG_VIRTUAL_DIR|NM_FLAG_WHITEOUT, 0)) == -EINVAL);
   struct nomount_rule* rule = nm_alloc_rule("/data/dir///", 12, 0, 1000);

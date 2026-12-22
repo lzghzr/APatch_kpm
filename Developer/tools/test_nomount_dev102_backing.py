@@ -203,9 +203,9 @@ def main():
     directory=(ROOT/'nomount/nm_directory.c').read_text()
     start=directory.index('struct nm_directory_actor {')
     source+=directory[start:directory.index('static int nm_directory_iterate(',start)]
-    backing=(ROOT/'nomount/nm_backing_directory.c').read_text()
+    backing=(ROOT/'nomount/backing/nm_backing_directory.c').read_text()
     source+=backing[backing.index('struct nm_backing_directory_actor {'):]
-    source+=function('nomount/nm_backing_inode.c','nm_iterate_backing_view')
+    source+=function('nomount/backing/nm_backing_inode.c','nm_iterate_backing_view')
     for name in ('nm_directory_uses_backing','nm_virtual_directory_llseek','nm_virtual_directory_iterate'):
         source+=function('nomount/nm_virtual_directory.c',name)
     # All original rule assertions survive byte-for-byte, in order, and execute.

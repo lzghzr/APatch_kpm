@@ -66,7 +66,7 @@ def main():
     first_page.write_bytes(record(first))
     assert first_page.stat().st_size == 4068
     last_page.write_bytes(record(b'/system/second'))
-    for version in ('22', '23'):
+    for version in ('22', '23', '24'):
         stdout, _ = run('full-then-next-' + version, ['module', 'list', '--json'],
                         VERSION=version, RULE_PAGE=str(first_page),
                         NEXT_RULE_PAGE=str(last_page))

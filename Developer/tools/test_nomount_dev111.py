@@ -44,13 +44,22 @@ def main():
     env = dict(os.environ, MODULES=str(modules))
     page = bytearray()
     counts = {}
+    link_page = bytearray()
+    link_counts = {}
     for module in (white, mixed):
         cap = out/(module.name+'.bin')
         r = subprocess.run([str(out/'cli'), 'module', 'load', str(module)],
                            env=dict(env, CAPTURE=str(cap)), capture_output=True, text=True, check=True)
         (out/(module.name+'.log')).write_text(r.stdout+r.stderr)
         rows = cli.records(cap)
-        # Native KPM resolves backing links and rejects a broken source. Supply its successful list.
+        # KPM 2.3.1 retains the last component, even when its target is missing.
+        link_counts[module.name] = len(rows)
+        for row in rows:
+            virtual = row['v'].encode()
+            path = Path(row['r'])
+            real = str(path.parent.resolve(strict=True) / path.name).encode() if row['r'] else b''
+            link_page += struct.pack('<IIIIIHH', row['flags'], 0, 0, 0, 0, len(virtual), len(real))+virtual+real
+        # Keep the original resolved-target fixture and its six-item assertion.
         rows = [row for row in rows if not row['r'] or Path(row['r']).exists()]
         counts[module.name] = len(rows)
         for row in rows:
@@ -71,7 +80,7 @@ def main():
         'virtual':'/system/mixed/masked', 'real':'', 'dir':False}
     assert not any('/pruned/' in r['virtual'] or '/masked/' in r['virtual'] for r in data['rules'])
     js = cli.build_zip.adapt_webui((cli.ROOT/'nomount/upstream/nomount/module/webroot/index.js').read_text())
-    body = js[js.index('async function readModules('):js.index('\nfunction buildModuleCard(')]
+    body = js[js.index('const externalSnapshots = new Map();'):js.index('\nfunction buildModuleCard(')]
     harness = '''const fs=require('node:fs'),assert=require('node:assert/strict');
 const data=JSON.parse(fs.readFileSync(process.argv[2])),counts=JSON.parse(process.argv[3]);
 const NM_BIN='nm',shellQuote=s=>"'"+s.replace(/'/g,"'\\\\''")+"'";
@@ -91,18 +100,33 @@ const exec=async()=>({errno:0,stdout:JSON.stringify(data),stderr:''});
     result = subprocess.run(['node', str(out/'webui.js'), str(out/'module-list.json'), json.dumps(counts)],
                             capture_output=True, text=True, check=True)
     (out/'webui.log').write_text(result.stdout+result.stderr)
+    assert link_counts == {'whiteout_only': 1, "mixed' module": 7}, link_counts
+    assert len(link_page) <= 4068
+    (out/'link-rules.bin').write_bytes(link_page)
+    listing = subprocess.run([str(out/'cli'), 'module', 'list', '--json'],
+                             env=dict(env, RULE_PAGE=str(out/'link-rules.bin')), capture_output=True,
+                             text=True, check=True)
+    paths = {r['virtual']: r['real'] for r in json.loads(listing.stdout)['rules']}
+    for link in ('link', 'broken'):
+        assert paths['/system/mixed/'+link] == str(mixed/'system/mixed'/link)
+    assert paths['/system/mixed/dirlink/value'] == str(external/'value')
+    (out/'link-module-list.json').write_text(listing.stdout)
+    linked = subprocess.run(['node', str(out/'webui.js'), str(out/'link-module-list.json'), json.dumps(link_counts)],
+                            capture_output=True, text=True, check=True)
+    (out/'link-webui.log').write_text(linked.stdout+linked.stderr)
     # The module dispatcher must pass through the same protocol probe as rule commands.
-    for version in ('22', '23', '24'):
+    for version in ('22', '23', '24', '25'):
         for action in ('load', 'unload', 'list'):
             cap = out/f'protocol-{version}-{action}.bin'
             r = subprocess.run([str(out/'cli'), 'module', action, str(white)],
                                env=dict(env, VERSION=version, CAPTURE=str(cap)), capture_output=True, text=True)
-            assert r.returncode == (1 if version=='24' else 0), (version, action, r.stderr)
-            if version=='24':
-                assert not cap.exists() and 'v22 or v23 required' in r.stdout
+            assert r.returncode == (1 if version=='25' else 0), (version, action, r.stderr)
+            if version=='25':
+                assert not cap.exists() and 'v22, v23 or v24 required' in r.stdout
     (out/'receipt.json').write_text(json.dumps({'scope':'Developer host CLI/WebUI with native boundaries stubbed',
-        'counts':counts,'states':5,'module_protocol_cases':9,'result':result.stdout.strip()},ensure_ascii=False,indent=2)+'\n')
-    print(result.stdout.strip()+'; 9 module protocol cases')
+        'counts':counts,'link_counts':link_counts,'states':5,'module_protocol_cases':12,
+        'result':result.stdout.strip(),'link_result':linked.stdout.strip()},ensure_ascii=False,indent=2)+'\n')
+    print(result.stdout.strip()+'; 12 module protocol cases')
 
 
 if __name__ == '__main__':

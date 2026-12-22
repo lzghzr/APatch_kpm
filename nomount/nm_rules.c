@@ -5,8 +5,10 @@ static void kfunc_def(nm_path_put)(const struct nm_path*);
 static void kfunc_def(nm_path_get)(const struct nm_path*);
 static u32 kfunc_def(nm_full_name_hash)(const void*, const char*, unsigned int);
 static u32 (*nm_full_name_hash_pair)(const char*, unsigned int);
+static u64 nm_hash_salt = NOMOUNT_MAGIC_SIG;
 // 物化引擎准备后安装；独立规则引擎不创建虚拟 inode。
 static bool (*nm_rule_inode_is_virtual)(struct inode*);
+static bool (*nm_rule_symlink_supported)(struct inode*);
 
 static u32 nm_name_hash(const void* salt, const char* name, unsigned int length) {
   return nm_full_name_hash_pair ? nm_full_name_hash_pair(name, length) : kfunc(nm_full_name_hash)(salt, name, length);
@@ -23,6 +25,14 @@ static int nm_prepare_rule_functions(void) {
   kfunc(nm_path_get) = (typeof(kfunc(nm_path_get)))kallsyms_lookup_name_by_suffix("path_get");
   kfunc(nm_full_name_hash) = (typeof(kfunc(nm_full_name_hash)))kallsyms_lookup_name_by_suffix("full_name_hash");
   nm_full_name_hash_pair = args == 2 ? (void*)kfunc(nm_full_name_hash) : NULL;
+  void (*random_bytes)(void*, size_t) = (void*)kallsyms_lookup_name_by_suffix("get_random_bytes");
+  if (random_bytes) {
+    u64 seed = 0;
+    random_bytes(&seed, sizeof(seed));
+    nm_hash_salt = seed ? seed : NOMOUNT_MAGIC_SIG;
+  } else {
+    nm_hash_salt = NOMOUNT_MAGIC_SIG;
+  }
   return kfunc(nm_kern_path) && kfunc(nm_path_put) && kfunc(nm_path_get) && kfunc(nm_full_name_hash) ? 0 : -ENOENT;
 }
 
@@ -66,34 +76,41 @@ static struct nomount_rule* nm_alloc_rule(const char* path, u16 length, u32 flag
   if (backed) {
     memcpy(rule->paths, path, length);
     struct nm_path resolved = {0};
-    int rc = kfunc(nm_kern_path)(rule->paths, 1, &resolved);  // LOOKUP_FOLLOW, namei.h
+    // 普通规则保留末端链接（上游 211804e）；OPAQUE 明确要求目录，保留 .replace 目录别名。
+    unsigned int lookup = flags & NM_FLAG_OPAQUE ? 1 : 0;  // LOOKUP_FOLLOW, namei.h
+    int rc = kfunc(nm_kern_path)(rule->paths, lookup, &resolved);
     if (rc) {
       nm_free(rule);
       return ERR_PTR(rc);
     }
-    const struct inode* inode = nm_dentry_inode(resolved.dentry);
-    if (!inode) {
+    struct inode* inode = nm_dentry_inode(resolved.dentry);
+    unsigned int type = inode ? nm_inode_mode(inode) & 0170000 : 0;
+    if (!inode)
+      rc = -ENOENT;
+    else if (nm_rule_inode_is_virtual && nm_rule_inode_is_virtual(inode))
+      rc = -ELOOP;
+    else if ((flags & NM_FLAG_OPAQUE) && type != 0040000)
+      rc = -ENOTDIR;
+    else if (type == 0120000 && (!nm_rule_symlink_supported || !nm_rule_symlink_supported(inode)))
+      rc = -EOPNOTSUPP;  // 发布前拒绝未知链接，不回退到跟随目标。
+    if (rc) {
       kfunc(nm_path_put)(&resolved);
       nm_free(rule);
-      return ERR_PTR(-ENOENT);
-    }
-    if (nm_rule_inode_is_virtual && nm_rule_inode_is_virtual((struct inode*)inode)) {
-      kfunc(nm_path_put)(&resolved);
-      nm_free(rule);
-      return ERR_PTR(-ELOOP);
+      return ERR_PTR(rc);
     }
     // IS_DIR 来自 backing inode，不能靠控制载荷把普通文件伪装成目录。
     rule->flags &= ~NM_FLAG_IS_DIR;
-    if ((nm_inode_mode(inode) & 0170000) == 0040000)
+    if (type == 0040000)
       rule->flags |= NM_FLAG_IS_DIR;
-    if ((flags & NM_FLAG_OPAQUE) && !(rule->flags & NM_FLAG_IS_DIR)) {
-      kfunc(nm_path_put)(&resolved);
-      nm_free(rule);
-      return ERR_PTR(-ENOTDIR);
-    }
     rule->r_path = resolved;
   }
   return rule;
+}
+
+// 规则的 path 固定源 inode；lookup 和 readdir 共用类型判定，不扩展线协议。
+static bool nm_rule_is_symlink(const struct nomount_rule* rule) {
+  struct inode* inode = rule->r_path.dentry ? nm_dentry_inode(rule->r_path.dentry) : NULL;
+  return inode && (nm_inode_mode(inode) & 0170000) == 0120000;
 }
 
 // 线协议作用域先验证再解析路径；旧单 UID 内部入口保持原约定。
@@ -151,7 +168,7 @@ static struct nomount_leaf* nm_alloc_leaf(const char* path, u16 length) {
     return ERR_PTR(-ENOMEM);
   leaf->v_len = length;
   memcpy(leaf->paths, path, length);
-  leaf->v_ino = nm_name_hash((const void*)(uintptr_t)NOMOUNT_MAGIC_SIG, leaf->paths, length);
+  leaf->v_ino = nm_name_hash((const void*)(uintptr_t)nm_hash_salt, leaf->paths, length);
   unsigned int slash = length;
   while (slash && path[slash - 1] != '/') slash--;
   leaf->child_len = length - slash;
@@ -379,7 +396,7 @@ static struct nomount_leaf* nm_find_child(struct nomount_child_array* array, con
   }
   if (!(array->bloom[(quick >> 6) & (array->bloom_words - 1)] & (1ULL << (quick & 63))))
     return NULL;
-  u32 hash = nm_name_hash((const void*)(uintptr_t)NOMOUNT_MAGIC_SIG, name, length);
+  u32 hash = nm_name_hash((const void*)(uintptr_t)nm_hash_salt, name, length);
   return nomount_bsearch_child(array, name, length, hash, NULL);
 }
 
@@ -388,7 +405,7 @@ static struct nomount_child_array* nm_build_inserted_child(struct nomount_child_
   if (!leaf || !leaf->child_len || leaf->child_len > leaf->v_len)
     return ERR_PTR(-EINVAL);
   const char* name = leaf->paths + leaf->v_len - leaf->child_len;
-  u32 hash = nm_name_hash((const void*)(uintptr_t)NOMOUNT_MAGIC_SIG, name, leaf->child_len);
+  u32 hash = nm_name_hash((const void*)(uintptr_t)nm_hash_salt, name, leaf->child_len);
   u32 pos = 0, count = old ? old->count : 0;
   if (old && nomount_bsearch_child(old, name, leaf->child_len, hash, &pos))
     return ERR_PTR(-EEXIST);

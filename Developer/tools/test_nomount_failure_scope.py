@@ -44,7 +44,12 @@ static struct dentry *cached_child(struct dentry *parent, struct nm_qstr *name) 
 }
 static void shrink_parent(struct dentry *parent) { assert(parent==(void*)&dir_dentry); }
 static int alias_path(const char *name,unsigned flags,struct nm_path *path) {
-  return host_path(!strcmp(name,"/data/alias") ? "/data/dir" : name,flags,path);
+  if (!flags) {
+    assert(!strcmp(name,"/data/file") || !strcmp(name,"/data/dir"));
+    return host_path(name,flags,path);
+  }
+  assert(flags==1 && strcmp(name,"/data/file")); // 原生父目录探测或 OPAQUE 目录。
+  return host_resolve(!strcmp(name,"/data/alias") ? "/data/dir" : name,path);
 }
 '''
 C_CONTROL = r'''
@@ -67,7 +72,7 @@ static int add_request(const char *virtual, bool whiteout) {
   memcpy(payload.buffer+sizeof(h),virtual,h.v_len);
   memcpy(payload.buffer+sizeof(h)+h.v_len,real,h.r_len);
   payload.data_size=sizeof(h)+h.v_len+h.r_len;
-  return nm_execute_payload(&payload);
+  return nm_execute_payload(&payload, sizeof(payload.buffer));
 }
 static bool has_path(const char *path) { return nm_topology_find(path,strlen(path)) != NULL; }
 static void clear_tree(void) {
@@ -120,7 +125,7 @@ int main(void) {
     batch.data_size+=sizeof(h)+h.v_len+h.r_len;
   }
   fail_stage=2;api_calls=0;
-  assert(nm_execute_payload(&batch)==-EOPNOTSUPP && api_calls==2 && batch.arg1==batch.data_size);
+  assert(nm_execute_payload(&batch, sizeof(batch.buffer))==-EOPNOTSUPP && api_calls==2 && batch.arg1==batch.data_size);
   assert(has_path(names[0]) && !has_path(names[1]) && has_path(names[2]));
   clear_tree();
   // 独立拓扑调用者保留原入口，控制层才承担首次接线。
@@ -155,6 +160,15 @@ elif a==['rule','clear']:
  if mode=='clear_error':sys.exit(1)
  state.write_text('[]')
 elif a[:2]==['uid','add'] and mode=='uid_error':sys.exit(1)
+elif a==['module','load','--all']:
+ failed=False
+ for mod in sorted(Path(os.environ['MODULE_DIR']).iterdir()):
+  if not mod.is_dir() or mod.name=='nomount':continue
+  if mode in ('add_error','scan_error') and mod.name=='b_bad':
+   failed=True;continue
+  active.append([str(mod)])
+ state.write_text(json.dumps(active))
+ sys.exit(int(failed))
 elif a[:2]==['module','load']:
  if mode in ('add_error','scan_error') and 'b_bad' in a[2]:sys.exit(1)
  active.append(a[2:]); state.write_text(json.dumps(active))
@@ -198,6 +212,7 @@ def shell_case(output, mode):
         assert result.returncode == 1 and not adds and not (data / '.booting').exists()
     else:
         assert result.returncode == (1 if mode in ('add_error', 'scan_error') else 0)
+        assert adds == [['module', 'load', '--all']]
         assert any('a_good' in str(row) for row in active) and any('c_good' in str(row) for row in active)
         assert any('b_bad' in str(row) for row in active) == (mode not in ('add_error', 'scan_error'))
         assert calls.index(['uid', 'add', '10001']) < calls.index(adds[0])
@@ -223,7 +238,7 @@ def main():
     source += '\n' + nodes[:nodes.index('// 调用者在原生 RCU')]
     source += C_PRE + function('nomount/nm_inode.c', 'nm_check_inode_allocation')
     source += '\n' + (ROOT / 'nomount/nm_topology.c').read_text()
-    source += C_CONTROL + '\n' + (ROOT / 'nomount/nm_control.c').read_text() + C_TEST
+    source += C_CONTROL + '\n' + (ROOT / 'nomount/control/nm_control.c').read_text() + C_TEST
     (output / 'publication.c').write_text(source)
     execute(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
              '-I', str(ROOT / 'nomount'), '-fsanitize=address,undefined', '-g', str(output / 'publication.c'),
@@ -231,7 +246,7 @@ def main():
     result = execute([str(output / 'publication')], output / 'publication.log')
     cases = [shell_case(output, mode) for mode in ('ready', 'add_error', 'list_error', 'scan_error', 'uid_error', 'clear_error')]
     receipt = {'scope': 'Developer host API stubs and relocated shell; not native concurrency/device proof',
-               'production': ['nm_rules.c', 'nm_topology.c', 'nm_control.c', 'module/metamount.sh'],
+               'production': ['nm_rules.c', 'nm_topology.c', 'control/nm_control.c', 'module/metamount.sh'],
                'c_result': result, 'shell': cases}
     (output / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps(receipt, ensure_ascii=False, indent=2))

@@ -3,8 +3,6 @@
 
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
-MODULES_DIR="${MODULE_DIR:-/data/adb/modules}"
-MODULES_DIR="${MODULES_DIR%/}"
 
 mkdir -p "$NM_DATA" || exit 1
 nm_log "=== NoMount 文件加载：$(date) ==="
@@ -38,17 +36,9 @@ abort_injection() {
 nm_clear_rules || abort_injection
 nm_restore_exclusions || abort_injection
 
+# CLI 按模块名排序，单个模块失败后继续处理其余模块。
 status=0
-
-for mod_path in "$MODULES_DIR"/*; do
-    [ -d "$mod_path" ] || continue
-    [ "${mod_path##*/}" = nomount ] && continue
-    if [ -f "$mod_path/disable" ] || [ -f "$mod_path/remove" ] || [ -f "$mod_path/skip_mount" ]; then
-        continue
-    fi
-    nm_log "[INFO] 加载 ${mod_path##*/}"
-    "$NM_BIN" module load "$mod_path" >> "$NM_LOG" 2>&1 || status=1
-done
+MODULE_DIR="${MODULE_DIR:-/data/adb/modules}" "$NM_BIN" module load --all >> "$NM_LOG" 2>&1 || status=1
 if [ "$status" -eq 0 ]; then
     nm_log "[OK] 文件加载完成，等待系统开机完成。"
 else

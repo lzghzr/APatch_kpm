@@ -2,13 +2,13 @@
 #include "nm_topology_entry.c"
 
 // backing 封装使用上面的布局、规则和目录实现，保持编译顺序。
-#include "nm_backing_directory.c"
+#include "backing/nm_backing_directory.c"
 
 // 目录物化与 backing 回调在上述共同实现之后准备。
-#include "nm_backing_inode.c"
+#include "backing/nm_backing_inode.c"
 
 // 自动父目录和源搜索权限在完整 backing 引擎之后接入。
-#include "nm_backing_subtree.c"
+#include "backing/nm_backing_subtree.c"
 
 int nm_prepare_backing_queries(void) {
   if (nm_inode_engine.inode_ops)

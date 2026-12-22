@@ -17,7 +17,8 @@ parser.add_argument("--output",type=Path,required=True)
 args=parser.parse_args();corpus=args.corpus_root.resolve();base=args.output.resolve();base.mkdir(parents=True,exist_ok=False)
 sys.path.insert(0,str(root/'nomount/tools'));import inspect_target
 sys.path.insert(0,str(root/'Developer/tools'));from verify_nomount_key_type_matrix import relocate_key_prefix
-from test_directory_abis import function
+from offset_source import read_offsets
+from test_nomount_v230 import function_source as function
 
 COUNTS={
  'kernel_mi8-4.9':{'generic_shutdown_super':25,'full_name_hash':4,'vfs_open':18,'inode_init_always':19,'iterate_dir':12,'inode_permission':9,'address_space_init_once':24,'ext4_drop_inode':9},
@@ -83,7 +84,8 @@ assert(pages!=MAP_FAILED&&!mprotect(pages+page,page,PROT_NONE));
  c+='assert(!munmap(pages,page*2));\n'
  return c
 
-source=(root/'nomount/nm_offsets.c').read_text();fields=re.findall(r'int16_t\s+(\w+)\s*;',source.split('};',1)[0])
+source,_=read_offsets(root/'nomount/nm_offsets.c')
+fields=re.findall(r'int16_t\s+(\w+)\s*;',source.split('};',1)[0])
 prefix='''#include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -104,8 +106,11 @@ static unsigned long kallsyms_lookup_name_by_suffix(const char* name);
 '''
 prefix+=(root/'kpm_utils.h').read_text().split('// instruction\n',1)[1].rsplit('#endif',1)[0]+(root/'nomount/nm_structs.h').read_text()
 prefix+=source.split('// int保留',1)[0].replace('__attribute__((section(".data.re_offsets"), used))','')
-prefix+=function(source,'nm_validate_control_layout')+function(source,'validate_offsets')+function(source,'nm_validate_inode_offsets')+function(source,'nm_validate_directory_offsets')+function(source,'nm_validate_file_offsets')
-prefix+=source.split('#include "nm_btf.c"\n',1)[1].split('#endif\n\nstatic int calculate_offsets',1)[0]
+for name in ('nm_file_path_offset','nm_file_io_start','nm_file_io_end','nm_validate_control_layout',
+             'validate_offsets','nm_validate_inode_offsets','nm_validate_directory_offsets','nm_validate_file_offsets'):
+ prefix+=function(source,name)+'\n'
+# 两种模式分别包含 nm_btf.c；只截取动态分支的完整函数推导，xattr 另有独立入口。
+prefix+=source.rsplit('#include "nm_btf.c"\n',1)[1].split('\n#endif\n\n',1)[0]+'\n'
 for name in ('offsets','rule_prefixes','file_offsets','inode_offsets','directory_offsets','control_layout','virtual_directory_abi','topology_abi','backing_directory_abi','backing_inode_abi','operation_sizes'):
  prefix+=f'static int calculate_btf_{name}(bool* unavailable){{*unavailable=true;return -ENODATA;}}\n'
 prefix+=function(source,'calculate_offsets')

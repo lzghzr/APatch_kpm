@@ -38,7 +38,7 @@ static struct inode*nm_dentry_inode(struct dentry*d){return &d->inode;}
 static unsigned nm_inode_mode(const struct inode*i){return i->mode;}
 static unsigned paths_opened,paths_closed;
 static int kf_nm_kern_path(const char*s,unsigned flags,struct nm_path*p){
- assert(flags==1);int fd=open(s,O_RDONLY);if(fd<0)return -errno;
+ assert(flags==0);int fd=open(s,O_RDONLY|O_SYMLINK);if(fd<0)return -errno;
  struct dentry*d=calloc(1,sizeof(*d));assert(d);d->fd=fd;d->refs=1;
  struct stat st;assert(!fstat(fd,&st));d->inode.mode=st.st_mode;strcpy(d->last,s);
  *p=(struct nm_path){(void*)1,d};paths_opened++;return 0;
@@ -93,11 +93,11 @@ static void kf_nm_fput(struct file*f){assert(!close(f->fd));free(f);}
 TEST = r'''
 static char observed[4096];
 static void expect_list(const char*expected){
- struct nm_payload p={0};assert(!nm_control_list(&p)&&p.arg1==1);
+ struct nm_payload p={0};assert(!nm_control_list(&p, sizeof(p.buffer))&&p.arg1==1);
  struct nm_rule_hdr h;memcpy(&h,p.buffer,sizeof(h));assert(h.r_len==strlen(expected));
  assert(p.data_size==sizeof(h)+h.v_len+h.r_len);
  memcpy(observed,p.buffer+sizeof(h)+h.v_len,h.r_len);observed[h.r_len]=0;assert(!strcmp(observed,expected));
- p.arg1=1;assert(!nm_control_list(&p)&&!p.data_size);
+ p.arg1=1;assert(!nm_control_list(&p, sizeof(p.buffer))&&!p.data_size);
 }
 static void content(struct file*f,const char*s){
  char out[64]={0};struct nm_kiocb_head k={.ki_filp=f};struct iov_iter i={out,sizeof(out)};
@@ -121,7 +121,7 @@ int main(int argc,char**argv){
  // Actual rename/list overlap; path references keep the object alive throughout.
  strcpy(from,cross);snprintf(to,sizeof(to),"%s/moving",folder);pthread_t thread;assert(!pthread_create(&thread,NULL,renamer,NULL));
  for(int i=0;i<200;i++){
-  struct nm_payload p={0};assert(!nm_control_list(&p));struct nm_rule_hdr h;memcpy(&h,p.buffer,sizeof(h));
+  struct nm_payload p={0};assert(!nm_control_list(&p, sizeof(p.buffer)));struct nm_rule_hdr h;memcpy(&h,p.buffer,sizeof(h));
   memcpy(observed,p.buffer+sizeof(h)+h.v_len,h.r_len);observed[h.r_len]=0;assert(!strcmp(observed,from)||!strcmp(observed,to));content(&fd,"original inode");
  }
  assert(!pthread_join(thread,NULL));expect_list(cross);
@@ -134,16 +134,16 @@ int main(int argc,char**argv){
  injected_path="/valid (deleted)";expect_list(injected_path);
  // NUL must not reduce wire capacity: 24 + 2 + 4042 == 4068.
  char large[4096];memset(large,'a',sizeof(large));large[0]='/';large[4042]=0;injected_path=large;
- struct nm_payload p={0};assert(!nm_control_list(&p)&&p.data_size==4068&&p.arg1==1);
- large[4042]='a';large[4043]=0;p=(struct nm_payload){0};assert(nm_control_list(&p)==-ENAMETOOLONG&&!p.data_size&&!p.arg1);
+ struct nm_payload p={0};assert(!nm_control_list(&p, sizeof(p.buffer))&&p.data_size==4068&&p.arg1==1);
+ large[4042]='a';large[4043]=0;p=(struct nm_payload){0};assert(nm_control_list(&p, sizeof(p.buffer))==-ENAMETOOLONG&&!p.data_size&&!p.arg1);
  // First page fills with one record; second page retries exactly the same next rule.
  large[2020]=0;array->count=2;array->rules[1]=newrule;p=(struct nm_payload){0};
- assert(!nm_control_list(&p)&&p.arg1==1&&p.data_size==2046);assert(!nm_control_list(&p)&&p.arg1==2&&p.data_size==2046);
- assert(!nm_control_list(&p)&&!p.data_size);array->count=1;
- injected_path=NULL;injected_error=-EIO;p=(struct nm_payload){0};assert(nm_control_list(&p)==-EIO&&!p.data_size&&!p.arg1);injected_error=0;
- missing=true;p=(struct nm_payload){0};assert(nm_control_list(&p)==-EOPNOTSUPP&&!p.data_size);missing=false;
- struct nm_path saved=rule->r_path;rule->r_path.dentry=NULL;p=(struct nm_payload){0};assert(nm_control_list(&p)==-ESTALE&&!p.data_size);rule->r_path=saved;
- u16 flags=rule->flags;rule->flags=NM_FLAG_WHITEOUT;missing=true;p=(struct nm_payload){0};assert(!nm_control_list(&p)&&p.data_size==26);rule->flags=flags;missing=false;
+ assert(!nm_control_list(&p, sizeof(p.buffer))&&p.arg1==1&&p.data_size==2046);assert(!nm_control_list(&p, sizeof(p.buffer))&&p.arg1==2&&p.data_size==2046);
+ assert(!nm_control_list(&p, sizeof(p.buffer))&&!p.data_size);array->count=1;
+ injected_path=NULL;injected_error=-EIO;p=(struct nm_payload){0};assert(nm_control_list(&p, sizeof(p.buffer))==-EIO&&!p.data_size&&!p.arg1);injected_error=0;
+ missing=true;p=(struct nm_payload){0};assert(nm_control_list(&p, sizeof(p.buffer))==-EOPNOTSUPP&&!p.data_size);missing=false;
+ struct nm_path saved=rule->r_path;rule->r_path.dentry=NULL;p=(struct nm_payload){0};assert(nm_control_list(&p, sizeof(p.buffer))==-ESTALE&&!p.data_size);rule->r_path=saved;
+ u16 flags=rule->flags;rule->flags=NM_FLAG_WHITEOUT;missing=true;p=(struct nm_payload){0};assert(!nm_control_list(&p, sizeof(p.buffer))&&p.data_size==26);rule->flags=flags;missing=false;
  expect_list(deleted);content(&fd,"original inode");
  assert(!nm_release(&outer,&fd)&&!nm_release(&later,&fresh));kf_nm_path_put(&info.r_path);kf_nm_path_put(&after.r_path);
  nm_rule_put(rule);nm_rule_put(newrule);free(array);free(leaf);assert(paths_opened==paths_closed&&!locked);
@@ -199,19 +199,24 @@ def check_target(btf_path, symbols_path, output):
     (output / 'target-abi.json').write_text(json.dumps(receipt, indent=2) + '\n')
 
 
-if __name__ == '__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',required=True,type=Path)
-    p.add_argument('--btf',required=True,type=Path);p.add_argument('--symbols',required=True,type=Path)
-    args=p.parse_args();args.output.mkdir(parents=True,exist_ok=False)
-    check_target(args.btf,args.symbols,args.output)
+def check_binding(output):
     source=PRE+(ROOT/'nomount/nm_rules.h').read_text().replace('#include "nm_structs.h"','')
     source+=(ROOT/'nomount/nm_protocol.h').read_text()+BOUNDARY
     source+='static bool (*nm_rule_inode_is_virtual)(struct inode*);\n'
+    source+='static bool (*nm_rule_symlink_supported)(struct inode*);\n'
     for name in ('nm_trim_path','nm_rule_path_valid','nm_alloc_rule','nm_rule_put'):
         source+=function('nomount/nm_rules.c',name)
     source+=function('nomount/nm_inode.c','nm_bind_inode_path')
     for name in ('nm_open','nm_release','nm_read_iter'):
         source+=function('nomount/nm_file.c',name)
-    source+=function('nomount/nm_control.c','nm_control_list')+TEST
-    files=args.output.resolve()/'files';files.mkdir()
-    compile_run(source,args.output/'dpath',(files,))
+    source+=function('nomount/control/nm_control.c','nm_control_list')+TEST
+    files=output.resolve()/'files';files.mkdir()
+    compile_run(source,output/'dpath',(files,))
+
+
+if __name__ == '__main__':
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--btf',required=True,type=Path);p.add_argument('--symbols',required=True,type=Path)
+    args=p.parse_args();args.output.mkdir(parents=True,exist_ok=False)
+    check_target(args.btf,args.symbols,args.output)
+    check_binding(args.output)

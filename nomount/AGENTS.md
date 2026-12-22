@@ -44,7 +44,14 @@ git archive <迁移前提交> nomount/configs | tar -x -C local
 - `nm_inode_entry.c`：普通文件物化引擎的独立编译入口；与其他临时入口分别编译。
 - `nm_directory_entry.c`：原生父目录视图的联合编译入口，当前仍只构建对象。
 - `nm_structs.h`：有目标证据的共同内核结构片段与协议定义。
-- `nm_offsets.c`：偏移表、访问器、短函数推导和调度。
+- `nm_offsets.c`：偏移表、访问器、校验、目录锁与迭代槽汇合、初始化调度和两种模式共用的 vmalloc 范围识别。保留入口路径和表定义，`layout-asm` 只从这里读取字段顺序。
+- `offsets/`：只在动态分支中按原定义顺序直接包含的 C 片段，不单独编译。跨片段的静态函数在首次使用前定义；不要按文件名字母顺序生成包含列表。
+  - `arm64.c`、`rules.c`：指令匹配、名字哈希参数与规则前缀。
+  - `file.c`、`objects.c`：原生调用目标、文件字段与回调表；基础对象、映射及 kstat 字段。
+  - `inode_storage.c`、`inode_callbacks.c`：inode 存储布局；CFI 入口、hash 和 getattr。
+  - `control.c`、`key_type.c`：互斥锁与控制输入；密钥类型注册、回调槽和完整尺寸。
+  - `directory.c`、`permission.c`、`super.c`：迭代、dentry 生命周期与 actor；权限 ABI；超级块回调。
+  - `operations.c`、`setattr.c`：操作表尾部、对齐与尺寸汇合；源 inode 锁和属性写布局。
 - `nm_btf.c`：原生 BTF 查询。
 - `nm_native.c`：原生 RCU、控制载荷传输和 backing 目录枚举封装。
 - `nm_protocol.h`：与原版用户态工具一致的控制载荷。
@@ -58,13 +65,13 @@ git archive <迁移前提交> nomount/configs | tar -x -C local
 - `nm_virtual_directory.c`：纯虚拟／backing 目录共用的 inode 缓存、属性、枚举和 seek 分派。
 - `nm_topology.c`：按路径建立／裁剪目录树、原生目录 anchor 与批次退役；管理索引只在锁内访问。
 - `nm_topology_entry.c`：目录拓扑的联合对象编译入口；控制层随后调用持锁的增删／清空接口。
-- `nm_backing_directory.c`：backing 子路径查询、合并枚举与 seek 封装。
-- `nm_backing_inode.c`：完整 backing 引擎准备、源读取权限、私有子规则与递归物化。
-- `nm_backing_subtree.c`：自动父目录按当前父视图继承 backing 来源，以及源目录搜索权限。
+- `backing/nm_backing_directory.c`：backing 子路径查询、合并枚举与 seek 封装。
+- `backing/nm_backing_inode.c`：完整 backing 引擎准备、源读取权限、私有子规则与递归物化。
+- `backing/nm_backing_subtree.c`：自动父目录按当前父视图继承 backing 来源，以及源目录搜索权限。
 - `nm_backing_entry.c`：准备完整 backing 引擎并提供查询与枚举接口；控制注册由 nm_control_entry.c 接入。
-- `nm_control_lock.c`：原生管理 mutex 的准备和未发布失败清理。
-- `nm_control.c`：控制命令、批次游标、规则与 UID 管理以及规则列表分页。
-- `nm_control_key.c`：keyring 预解析载荷与 key_type 注册；成功后驻留。
+- `control/nm_control_lock.c`：原生管理 mutex 的准备和未发布失败清理。
+- `control/nm_control.c`：控制命令、批次游标、规则与 UID 管理以及规则列表分页。
+- `control/nm_control_key.c`：keyring 预解析载荷与 key_type 注册；成功后驻留。
 - `nm_control_entry.c`：实际 KPM 包含的完整 backing 与控制层入口，先准备引擎和锁，最后注册 key type。
 - `module/`：配套ZIP自有安装与启动脚本；上游用户态、WebUI、metainstall 从冻结子模块读取，用户态扫描修正在 tools/cli-module.patch。
 - `tools/build_zip.py`：从干净冻结提交打包ZIP，以 Zig 静态 musl 编译适配后的上游 nm，保留 NDK 静态 libc 构建入口；记录独立ZIP实例、工具／输入及产物哈希，不重建KPM。
@@ -75,12 +82,12 @@ git archive <迁移前提交> nomount/configs | tar -x -C local
 
 - 安装以包内nm的版本及隔离UID状态查询确认控制接口；2.1.1的CLI已传播列表查询错误；安装继续使用版本和隔离UID状态查询作兼容判据。不按uname或驱动版本字符串分支，不加载／卸载内核驱动。
 - APatch元模块metamount先于普通post-fs-data执行，metamount自行检查接口、停用标记和开机回执；清空旧规则并恢复UID／isolated设置后再发布文件规则。后续每个写入操作核对退出状态，普通发布失败保留成功规则并汇总错误；诊断查询失败不改变规则。
-- 启动脚本逐模块调用 `nm module load`，CLI 在进程内扫描并批量发送规则；保留分区映射、.remove/.replace、字符设备白化和 opaque 处理，跳过 disable/remove/skip_mount 模块。
+- 启动脚本调用一次 `nm module load --all`，CLI 按模块名排序，逐个扫描并发送尾批；保留分区映射、.remove/.replace、字符设备白化和 opaque 处理，跳过 disable/remove/skip_mount 模块。
 - .booting保存boot_id，收到boot-completed后删除。上次回执未完成时暂停注入，不能把它定性为NoMount导致崩溃；同次开机重入不判为旧启动。
 - ZIP卸载清当前文件规则、配套数据及属于本模块的nm快捷入口；KPM保持原生命周期。原版WebUI安全模式在下次开机生效。
 - ZIP候选用源码完整commit、独立Build ID#实例号与ZIP SHA-256交接。打包从Git对象读取输入，固定ZIP时间及权限，使用新实例目录；用户态源码和GPL-3许可证随包附带。KPM与ZIP分别绑定身份与实机覆盖。
 - ZIP 由显式本地文件白名单、冻结上游 WebUI／源码及生成的 CLI／许可证展开完整条目集合，写包前和解包后都拒绝缺项、多项与重复项。工程约定留在仓库；CHANGELOG 作为冻结版本校验输入，发布更新日志指向对应 tag。
-- 官方发布 CLI 采用 Zig 0.17.1／musl，并用维护者发布门禁匹配已测内层字节；CI 切换与引用基线补丁待维护者采纳。安装先调用 `nm_check_cli`：无参数用法输出且返回 1 表示程序已执行；不访问 KPM，再单独检查 v22/v23 与隔离 UID 接口。加载失败输出原始 CLI 诊断，不改协议判据。
+- 发布 CI 已改为 Zig 0.17.1／musl，上传前用维护者发布门禁匹配已登记的实测 `bin/nm` 字节。安装先调用 `nm_check_cli`：无参数用法输出且返回 1 表示程序已执行；不访问 KPM，再单独检查 v22/v23/v24 与隔离 UID 接口。加载失败输出原始 CLI 诊断，不改协议判据。
 
 先核对共同结构和 SDK 已确认的字段，再取得不能覆盖的偏移。生产代码统一使用根目录 `kpm_utils.h` 的指令解码和 BTF 查询。BTF 查询与短函数推导分开；仅数据或接口不可用时回退，有效 BTF 的错误保留。必要布局无法确认时停止初始化。
 
@@ -114,8 +121,8 @@ KPM 可用裸机 GNU 工具链构建：`make -C nomount TARGET_COMPILE=aarch64-n
 - 完整引擎依赖全齐后才开放拓扑中的 backing 目录规则。准备失败只清理尚未发布的私有表，并清空拓扑准备状态和权限入口；已有引擎拒绝重复完整准备。fallback普通链接按下述现代接口契约物化，特殊文件仍拒绝。
 - 在已有管理目录下新增深层规则时，建立私有自动父链，管理阶段不解析这些前缀的当前 UID 视图。自动／保留目录的 inherit_backing 只属于模块私有规则；查找时从实际父inode的独立path取得来源，使用原生 vfs_path_lookup 查询相应子目录，并持独立 path/rule/node 引用。ENOENT 保留纯目录，其他原生错误保留，源为非目录时返回 ENOTDIR。自动／保留目录的 inherit_backing 分支仍强制重查，以覆盖源出现／变化；显式来源撤销后有子规则的目录恢复父来源。
 - 在建管理父链前已打开的 fallback 目录持有原节点及源 path；新路径查找进入新管理节点。现有 FD 的目录视图保持到引用结束。删除最后子规则会裁剪所有作用域均为虚拟目录的空父链，包含显式目录撤销后降级的节点；仍有子项或非虚拟规则的父节点保留。已打开的 inode 持有空节点直到 evict。
-- keyring 载荷先经过 `CAP_SYS_ADMIN` 检查，再通过原生 `memdup_user` 取得内核快照；响应核对用户拷贝长度。控制协议保持 4096 字节及 32/64 位地址传递。
-- v22/v23 共用4096字节外层、24字节ADD／列表记录头、18字节DEL头；`version` 回复为 `23 (KPM <发布版本>)`。配套CLI在非version操作前精确接受22/23，安装／启动与WebUI复用只读API检查；未知版本拒绝。升级先ZIP再KPM，分页仍保留客户端支持的空末页，不引入新的协商opcode。
+- keyring 载荷先经过 `CAP_SYS_ADMIN` 检查（权限不足返回 `-EPERM`），支持 4/8 字节传统单页地址（4096 B，`memdup_user`/`kfree`）以及 v24 的 16 字节 `nm_key_payload` 多页描述符（最高 1 MiB，`vmemdup_user`/`kvfree`，缺少 `vmemdup_user` 时返回 `-EOPNOTSUPP` 由 CLI 回退 4 KiB 单页）。多页回写按 `<= 4096 B` 分片调用 `compat_copy_to_user` 以兼容 `trace_seq_copy_to_user` 等全部 KernelPatch 后端；非输出命令（`ADD_RULE`/`DEL_RULE` 等）仅回写 28 B 头部，输出命令仅回写 `28 + min(data_size, capacity)`。
+- v22/v23/v24 共用 28 字节载荷头、24 字节 ADD／列表记录头、18 字节 DEL 头；`version` 回复为 `24 (KPM <发布版本>)`。配套 CLI 在非 version 操作前精确接受 22/23/24，安装／启动与 WebUI 复用只读 API 检查（`nm_check_api`）；未知版本拒绝。升级先 ZIP 再 KPM，分页仍保留客户端支持的空末页，多页探测复用 `NM_CMD_GET_VERSION` 不引入新 opcode。
 - UID默认作用域为(0,0)，单UID为(uid,uid)，范围包含两端；默认规则可带排除范围，显式范围拒绝重叠，相同范围不同排除集合返回EEXIST。拓扑自动父规则用私有 `automatic_parent` 标记来源，同范围升级为显式规则时接收新排除集合；标记按规则保存，不因另一 UID 的显式规则加入而丢失，显式规则及撤销后保留目录不带此标记。规则 ARM64 尺寸仍为56字节，线协议与原生偏移不变。删除精确匹配范围和排除集合，旧单UID内部入口仍可用。范围条数不按UID个数展开。
 - opaque规则生效时，backing目录只提供属性/安全标签，子项来自显式规则；禁止backing查找、自动父目录来源继承和backing枚举。全局排除／isolated UID 持有的既有 FD 转交 backing 枚举与 seek；虚拟 cookie 仍 EOF，rewind 后恢复原生位置。inode绑定中的flags包含opaque位，切换opaque/合并视图必须重新匹配缓存。带内容的`.replace`先建opaque目录再加文件，空`.replace`与`.remove`白化；启动每步核对错误，普通发布失败保留已成功规则。
 - 控制层使用原生 `__mutex_init`／`mutex_lock`／`mutex_unlock`，按目标完整 mutex 尺寸分配。当前明确要求无 `dep_map`，含 lockdep 的布局返回 EOPNOTSUPP；原生动态 class key 注册未接入。首轮配置已确认 DEBUG_LOCK_ALLOC／DEBUG_MUTEXES／DEBUG_SPINLOCK／LOCKDEP 未启用，mutex_size=32，初始化 class key 为 NULL。动态尺寸与 ABI 从 BTF 取得，静态值来自对应源码／配置证据，验证放在布局层。
@@ -123,6 +130,7 @@ KPM 可用裸机 GNU 工具链构建：`make -C nomount TARGET_COMPILE=aarch64-n
 - 动态自建表对已取得的 inode_operations／dentry_operations／key_type 尺寸执行512字节上界门控：超界在完整准备／控制校验时返回E2BIG，自建分配在分配前拒绝；不截断，不影响按精确尺寸复制原表。注册锚点已识别的link及其16字节链表写入也须在容量内，超界错误不得进入尾部未覆盖的降级。完整尾部未覆盖且已知尺寸在界内时沿用原处理；尺寸仍为-1时保留既有512字节回退，这不证明未知厂商尾部在界内，AUD-001保持OPEN。静态编译分支不增加该门控。
 - 无 BTF 的 key_type 尺寸取自已核对的注册／注销与声明契约：`register_key_type` 前18～23条由原始type的name与链表容器关系取得link，`unregister_key_type` 前16～20条核对同一节点的next／prev及两个自指针写回；两者须一致。注册入口可见class初始化时，要求实际memset目标、零值、零长度及`class_offset == link + sizeof(nm_key_type_tail)`；初始化已被编译器消除的形态沿用对应完整声明契约。管理mutex仅证明其自身布局，不用来推断key_type的LOCKDEP。完整尾部为link加空lock_class_key，自然对齐8；未知入口保留独立容量，已识别形态内部冲突报错。不能识别任意厂商未使用的追加尾部，AUD-001仍须独立复核。
 - 控制布局新增GCC、无SCS、SCS和PAC入口，三个key回调由原生56字节前缀与调用者交叉确认，调用者最多30条，载荷检查最多13条；CFI跳板只接受一条直接B，可带BTI C前缀并核对4／8字节边界。mutex完整初始化最多10条，覆盖count、owner和已核对的owner加两个OEM槽声明，不按版本号分派。`tools/test_key_control_shapes.py`对8份无BTF语料执行逐指令NOP／原子状态写回、调用身份、class冲突与保护页；矩阵还执行8份实际BTF尺寸读取。此处覆盖控制布局和尺寸，不等于其它VFS字段或完整模块已适配。
+- [#27 控制布局](https://github.com/lzghzr/APatch_kpm/issues/27#issuecomment-7745338781)：23 条注册窗口内，表头／游标／类型名固定为 x22／x20／x21 或 x21／x22／x20。后一组须匹配 x19…x23 的保存、空表分支、清零边界及 `memset`、`down_write`、`strcmp` 目标。注册侧 link 与三个回调槽单独验证；完整尺寸仍需注销侧印证，缺失时只按上面的自建表规则处理。
 - 批次 ADD 逐项在锁外解析 backing，再持管理锁发布；DEL 在管理锁内处理。完整记录操作失败后仍继续，status 保留第一错误，arg1 为已遍历字节末端；截断记录停在该记录起点。载荷非事务，已成功的前后记录保留。统一在管理锁外 finish 退役对象。
 - GET_LIST 对管理索引持同一 mutex，列出用户可重提交的显式规则，跳过 automatic 与仅供子项保留的 inherit_backing 目录。单页在锁内取得一致内容；跨页修改仍为尽力分页。无法容纳单条记录时返回 EOVERFLOW。自动父目录统一设置 inherit_backing，在实际父视图以后由 pure 变为 backing 时也能取得源子目录；纯父没有来源时保持纯目录。
 - 操作表的大小、每个回调位置、调用 ABI 和 CFI 必须得到目标证据，不能把整份上游头文件视为通用布局。
@@ -191,7 +199,11 @@ KPM 可用裸机 GNU 工具链构建：`make -C nomount TARGET_COMPILE=aarch64-n
 
 ## 验证
 
-**公共仓库只保留克隆者可用的工具。** 生成器（`inspect_target.py`、`kernel_img/offset_harness/`、根 `patch_offsets.py`、`check_target_calls.py`）与不依赖本地材料的测试留在本目录，共 12 个：`test_inspect_target.py`、`test_release_zip.py`、`test_update_json.py`、`test_vfs_window_scan.py`、`test_zip_metadata.py`、`test_file.py`、`test_file_layout.py`、`test_function_file_layout.py`、`test_inode_code_bounds.py`、`test_layout.py`、`test_native.py`、`test_rules.py`。
+**读源码的自检**：只取表或公共访问器时仍读 `nm_offsets.c`；抽取动态推导时用 `tools/offset_source.py` 的 `read_offsets(path)` 返回逻辑源码及实际读取的片段路径。只展开入口直接包含的 `offsets/*.c`；旧单文件原样读取，BTF、xattr 和条件编译由原夹具处理。带输入清单的工具须同时登记片段。新增片段后检查 Makefile 依赖、候选清单和 `tools/test_offset_source.py`。
+
+`tools/check_vfs_windows.py` 默认报告逻辑源码行号；直接传 `--source nomount/offsets/operations.c` 可看该片段的物理行号。保留 `--source` 对旧单文件及自定义夹具的支持。扫描器回归见 `tools/test_vfs_window_scan.py`。
+
+**公共仓库只保留克隆者可用的工具。** 生成器（`inspect_target.py`、`kernel_img/offset_harness/`、根 `patch_offsets.py`、`check_target_calls.py`）与随仓库维护的测试留在本目录，包括 `test_inspect_target.py`、`test_release_zip.py`、`test_update_json.py`、`test_vfs_window_scan.py`、`test_offset_source.py`、`test_zip_metadata.py`、`test_file.py`、`test_file_layout.py`、`test_function_file_layout.py`、`test_inode_code_bounds.py`、`test_layout.py`、`test_native.py`、`test_rules.py`。
 
 其余 89 个针对已取证目标的回归测试需要 `local/keep/` 下的冻结 Oracle、符号表或目标配置，**已移出仓库**，现在在 `nomount/local/tests/`（`nomount/local/` 已 gitignore），维护者在本机按需运行。它们不进公开发布，也不作为克隆者的验证入口；克隆者更新模块的路径是：自己的 boot 镜像 → `extract_kernel.py` → `inspect_target.py` → 推导偏移 → 构建 → 真机验证。
 
@@ -422,6 +434,7 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 ## 2026-10-20 VFS回调补充与尺寸证据
 
 - 五目标的dentry init／release／actor均已接通。GCC入口只读前13条与DCACHE_OP_PRUNE前向分支的6条块；分支位移限制384字节，目标在已确认代码范围，且回跳到原flags检查。其它形态分别为17／24／27条，Android的lockref置dead为内联原子读取及count=-128写回。
+- [#27](https://github.com/lzghzr/APatch_kpm/issues/27) 补充：仅在非 PAC、非 SCS 的 17 条入口中，除原 x22 外，允许第二条已用 `str x21, [sp, #16]` 保存的 x21 接收 `csel x21, xzr, x8, eq`。x19 必须保留 dentry，x0 必须向 lockref_mark_dead 传锁、向 d_prune 传原对象。宿主回放见 `Developer/tools/test_nomount_dentry_lifecycle.py`。同一回放还检查控制布局、只读扩展属性入口和部分安装重试；传入解压后的原始 `--image`、同包 `--symbols` 和新的 `--output` 目录。
 - empty_dir_readdir按已确认的pos==0路径核对actor、名称长度、DT_DIR、inode编号及32位返回检查，包含CFI旋转2／3位；保留旧形态及其错误语义。
 - 米11的getattr固定47条核对memset、保留的path／stat／mask／flags及交错CFI；Android12固定42条核对内联清零和属性标志、原始path／stat／mask及CFI。其simple_getattr前11条与generic_fillattr的两参字段复制交叉确认。前三份原getattr路径不变。
 - 新尺寸证据读取器独立核对set_acl、nr_cached_objects、d_real及list_lru_node数组步长。最后一项来自list_lru_count_node的5／7条完整短函数：原生node数组索引、末端nr_items和RET，取得64／128字节对齐；不是相邻全局符号距离。memcg node的已核对自然片段48字节，最终对齐另由数组步长给出。
@@ -431,6 +444,8 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 
 ## backing符号链接接口
 
+- 从 KPM `2.3.1-20261213` 起，普通规则在既有末尾斜杠规整后以 `kern_path(..., 0, ...)` 绑定来源末项。中间分量正常解析；仅目录专用 OPAQUE 保留 LOOKUP_FOLLOW 并要求目录，避免破坏模块扫描的 `.replace` 目录别名。IS_DIR 不控制跟随。WHITEOUT／纯虚拟目录不解析来源。
+- 物化引擎准备后才提供链接资格判定；未知或缺失能力在发布前报 EOPNOTSUPP，不降级到目标。显式规则与继承子项按所持 path 的 inode 类型分派；枚举显式链接为 DT_LNK。复用以下链接接口，不借用源 i_link。回归入口 `Developer/tools/test_nomount_rule_symlink.py`（真实宿主链接、两种回调 ABI 与引用夹具）。
 - 现代get_link使用vfs_get_link；vfs_readlink不存在时以generic_readlink接readlink槽。旧follow_link/put_link以generic_readlink进入模块回调，再传backing dentry/inode；两种都保留原生用户复制、errno及清理语义。
 - 源readlink槽按已核对前部及permission ABI/getattr联合几何取得：Android mount型readlink@40，getattr@128或follow型@144；原生inode/namespace/idmap型readlink@32/getattr@112。不扫描表取偏移；有效BTF独立核对槽/原型，缺API/数据才用声明。静态46项/92字节配置保持。
 - 源readlink只接受已知generic_readlink，或现代原生vfs_readlink可处理的NULL默认槽；未知自定义readlink即使get_link已知也拒绝。资格检查在物化及跟随前执行，不调用未知回调。
@@ -475,8 +490,9 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 ## xattr 删除与 syscall 列表入口
 
 - 动态版首次需要自建inode的ADD在读取族、写入族之后准备`nm_xattr_extra.c`，有完整证据时两个新hook全部安装并发布ready后才发布规则；部分安装保留供重试，managed请求在ready前拒绝。BTF明确不可用、无独立删除ACL且旧follow共同几何已确认时，若源锁原始推导结果仅为不支持／缺来源，可关闭extra而继续建立只读规则：ready保持false，set沿既有拒绝hook，remove由已核对的原生空槽前置拒绝；handler型删除不沿用此降级。源锁冲突／无效数据／未准备、有效BTF错误及hook失败仍中止，不把汇总的setter关闭状态当作全部原因。静态版不接此层，配置及既有行为不变。
-- `vfs_removexattr`独立核对plain二参、mapped三参及具名dentry/context，不从setxattr的参数数目推断；无BTF仅接受真实目标29/16/9条前缀，同一dentry的源锁与独立permission/security链必须一致。源不存在属性的ENODATA由原生删除透传。存在独立`vfs_remove_acl`时另核对具名mapped三参BTF并在其取inode/锁/权限/LSM之前换源；非BTF缺该符号可继续，存在但无签名证据则拒绝，不从do_set_acl推测删除支路。删除没有nscap值转换，security.capability删除仍交原生权限/LSM，设置限制保持。
-- 目标syscall内部`listxattr(dentry,user_buffer,size)`可能内联导出VFS实现。额外入口只换dentry，保留原生分配/用户拷贝/零长度探测/总字节数；不清S_PRIVATE、不填猜测的i_op槽、不在模块中拼接或过滤属性列表。有BTF核对其三参具名原型；无BTF核对25条helper与9条独立security前缀，未知形态或有效BTF错误拒绝接线。
+- `vfs_removexattr`独立核对plain二参、mapped三参及具名dentry/context，不从setxattr的参数数目推断；无BTF且写入布局已确认时核对29/16/9条前缀，同一dentry的源锁与独立permission/security链必须一致。源不存在属性的ENODATA由原生删除透传。存在独立`vfs_remove_acl`时另核对具名mapped三参BTF并在其取inode/锁/权限/LSM之前换源；非BTF缺该符号可继续，存在但无签名证据则拒绝，不从do_set_acl推测删除支路。删除没有nscap值转换，security.capability删除仍交原生权限/LSM，设置限制保持。
+- 目标syscall内部`listxattr(dentry,user_buffer,size)`可能内联导出VFS实现。额外入口只换dentry，保留原生分配/用户拷贝/零长度探测/总字节数；不清S_PRIVATE、不填猜测的i_op槽、不在模块中拼接或过滤属性列表。有BTF核对其三参具名原型；无BTF核对25条helper与9条独立security窗口，未知形态或有效BTF错误拒绝接线。
+- **Android 双槽只读路径**：要求无上下文的 `nm_inode_android_link_prefix`、permission ABI 0，set 接线已就绪且写入关闭，无独立 ACL 写删入口。remove 与内部 list 的 BTF 均明确不可用，且源锁推导原始值为 `-EOPNOTSUPP` 或 `-ENOENT`，才核对这一对入口。删除前 23 条须串起权限、加锁、安全检查和原生删除；list 的五条序言、长度裁剪、分配、零长度支路及安全检查须同时成立。各自的 security 入口再核对 dentry → inode → 标志位。两处都接入后可列出属性，虚拟对象的设置与删除均返回 `-EOPNOTSUPP`。原始推导冲突或入口别名阻止规则发布。
 - Developer手动运行`tools/test_xattr_remove_list.py`与`tools/test_xattr_remove_list_btf.py`。宿主测试保留1666条Oracle，原生list函数体以字段访问器及FS/LSM/拷贝桩承接，并使用宿主临时文件的真实xattr；不替代Android原生路径/FD/LSM三态复验。DEV-059/060由发现方复核关闭。
 
 ## 普通文件 M1：backing 句柄转发
@@ -502,7 +518,7 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 
 ## 无 BTF 的源 inode 锁
 
-- `nm_offsets.c`在`vfs_setxattr`／`vfs_removexattr`／`do_truncate2`的固定36／29／43条前缀内，追踪入口dentry→共同d_inode→锁入参。来源只经64位MOV保留；BL清caller-saved，访存写回清基址，未知指令拒绝。前向分支合流取来源交集并检查锁阶段，不接回边。
+- `offsets/setattr.c`在`vfs_setxattr`／`vfs_removexattr`／`do_truncate2`的固定36／29／43条前缀内，追踪入口dentry→共同d_inode→锁入参。来源只经64位MOV保留；BL清caller-saved，访存写回清基址，未知指令拒绝。前向分支合流取来源交集并检查锁阶段，不接回边。
 - 紧邻BL的`ADD x0, xN, #imm`必须来自已确认inode。调用目标按核心代码区内单跳CFI／BTI归一化，与具名`down_write/up_write`或`mutex_lock/mutex_unlock`匹配，不能凭两个地址不同判断锁类型。同函数的lock/unlock先一致，再要求至少两个不同函数体的偏移与锁类型一致；存在的第三来源冲突或不能确认时也拒绝，不投票。
 - `nm_prepare_setattr`仅在BTF返回`-ENODATA && unavailable`时调用该推导；有效BTF错误原样保留。新锚点限plain／Android接口，mapped接口继续要求BTF。新锁证据缺失只保留可选写回调的EOPNOTSUPP，读入口不因它失败；成功仍要求killable／interruptible锁、unlock、readonly及notify符号齐全。
 - 静态配置表（当前为 51 个 int16 字段＝102 字节，见 `nm_offsets.c` 的配置表与实际构建产物的 `table_bytes`）和MODE／UID／GID与SIZE复合拒绝保持原样。`setxattr`由原生VFS自己取锁，不依赖`nm_setattr_layout`；其独立写入ABI的BTF门保持原契约，补源锁不等于开放无BTF的xattr写入。
@@ -553,7 +569,7 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 - `nm_install_super_proxy` 在分配／复制／发布前，以同一份原生 `s_op` 快照与 `kallsyms_lookup_name("kernfs_sops")` 数据对象地址比较；命中返回 EOPNOTSUPP。共享该表的 OEM kernfs 客户端同样拒绝。目标超级块另按 DEBUGFS/TRACEFS/BPF_FS/SECURITYFS 四个 UAPI 魔数排除，日志区分 `pseudo-fs magic` 与 `kernfs s_op identity`；名单不用于判断 backing 文件系统。目录入口先执行只读资格检查，再分配／复制目录表；super proxy 在原发布阶段重新核对同一份原表快照。静态表仍为 51 字段／102 字节。
 - `s_type/s_op` 缺失返回 EINVAL；数据身份符号不可解析返回 EOPNOTSUPP，均有错误日志。缺符号时新 super proxy 无法建立，依赖新目录代理的普通规则和纯 WHITEOUT 都受影响；已有代理、规则和控制接口保持，下次管理操作可重试。共同超级块前部扩展至 `s_magic`，保留 `s_iflags`；BTF 按字段位置与 8 字节宽度验证。静态／无 BTF 使用已核对的共同声明，不增加配置字段或版本分支。
 - DEV-101 自检 `Developer/tools/test_nomount_dev101_identity.py` 覆盖 OEM 名称、缺符号、空字段、重试及普通表完整复制；旧 v230 Oracle 只补原生表身份夹具与提取函数名，已有断言原文保留。DEV-102 的 `test_nomount_dev102_backing.py` 运行生产 open/release、规则/UID、过滤、backing iterate/seek 和虚拟目录分派，边界接 POSIX 实目录；覆盖 int/bool actor 与 compat/64 位 cookie。POSIX 适配不证明 Android 原生锁/LSM/CFI。
-- ZIP 使用上游 DOM 文本构造和统一 readModules；生成副本继续适配 KPM 连接标记、`_(._.)_`、路径归一化和 load/unload 错误状态。开机规则转储由 metamount 调用 common.sh 的 `nm_dump_rules`，列规则或 logcat 失败只报告错误；WebUI 手动转储入口的待适配差异见 UPSTREAM。
+- ZIP 使用上游 DOM 文本构造和统一 readModules；生成副本继续适配 KPM 连接标记、`_(._.)_`、路径归一化和 load/unload 错误状态。开机和 WebUI 手动规则转储共用 common.sh 的 `nm_dump_rules`；规则查询或写入 logcat 失败时，对各自调用者返回错误，不撤销规则。
 - 自检入口：`Developer/tools/test_nomount_v230.py`、`test_nomount_protocol23.py` 和 `test_nomount_failure_scope.py`。旧断言保持；后者仅增加新依赖的宿主桩。BTF、宿主回调和浏览器桥接夹具属于 Developer 证据，原生 hook/CFI、Android WebView 与 TST-004 仍需各自独立结论。
 
 - DEV-103 本地自检 `nomount/local/tests/test_pseudo_fs_btf.py`（依赖同目录的目标 BTF 回归与本地输入）对生产目录和 super 安装执行四魔数 × 身份/缺符号矩阵及普通文件系统通过检查，并在 boot_405 真实 BTF 上验证 s_magic 位置、宽度与缺失拒绝。bpffs 排除防止被代理目录的 BPF_OBJ_PIN 身份失败；其余三项是控制/诊断文件系统业务边界。OEM 魔数复用可能误拒，改写可能漏拒，魔数不能替代 kernfs 数据表身份。
@@ -576,24 +592,29 @@ README 仅写普通用户的文件选择、界面操作和可见状态；加载�
 
 ## 虚拟 backing 与枚举续读（2026-11-15）
 
-- `nm_alloc_rule` 对本次 `LOOKUP_FOLLOW` 解析出的实际 inode 使用物化引擎的三种私有 i_op 身份判定；虚拟来源返回 ELOOP，并释放本次 path/rule。原生对象、无 backing 的 WHITEOUT／虚拟目录保留。静态／动态共用此入口，独立规则引擎不增加物化依赖；继承来源沿既有 lookup 拒绝链。
+- `nm_alloc_rule` 对本次绑定的实际 inode 使用物化引擎的三种私有 i_op 身份判定；虚拟来源返回 ELOOP，并释放本次 path/rule。无 backing 的 WHITEOUT／虚拟目录保留。静态／动态共用此入口，独立规则引擎不增加物化依赖；继承来源沿既有 lookup 拒绝链。
 - 64 位虚拟 cookie 为 `nm:16 + hash高16位 + index:32`，在每次取得子项快照时检查索引；不匹配则按片段恢复。actor 在 RCU 外调用，期间发生更新也在下次取项重新核对。compat 仍为 `nm:16 + index:16`，超过 65535 个子项报 EOVERFLOW。
 - hash 片段为零、碰撞或对应子项被删除时采用尽力恢复；并发枚举不是快照，不保证这些情况下无遗漏／重复。cookie 只用于当前启动的目录 FD，线控制协议与静态布局表不变。
 - 自检 `Developer/tools/test_nomount_virtual_source.py`、`test_nomount_readdir_cursor.py` 保留规则 Oracle，并检查身份／引用平衡、int/bool actor、增删后恢复、actor 间更新、rewind 和 compat 边界；原生并发与 VFS 回调仍需独立验证。
 
 ## 模块 CLI（2026-11-15）
 
-KPM 已加载时，可在 root shell 中管理单个模块。示例中的 `<模块>` 替换为待管理模块的目录名：
+KPM 已加载时，可在 root shell 中管理模块。示例中的目录名替换为实际模块 ID：
 
 ```sh
 nm module load "/data/adb/modules/<模块>"
 nm module unload "/data/adb/modules/<模块>"
+nm module load --all --only=mod_a,mod_b --targets="system vendor"
+nm module unload --all --only=mod_a,mod_b --targets="system vendor"
 nm module list --json
 ```
 
-- 上游 `nm module load <模块目录>` 逐项添加分区目录内的文件／白化规则；不是把整个目录变成一条 backing 规则。启动与 WebUI 共用此入口，`rule add/del/list` 保持可用。
+- WebUI 仍按单个模块目录加载／撤销。启动与手动批量入口共用分区扫描器，逐项处理文件／白化规则；`rule add/del/list` 保持可用。
+- `--all` 与显式目录互斥。按字节序处理 `MODULE_DIR`（默认 `/data/adb/modules`）中启用的模块，可用逗号分隔的 `--only` 筛选 ID。批量撤销也跳过已停用、移除或跳过挂载的模块；要单独撤销这些模块，传显式目录。撤销对整个命令的虚拟路径去重，不提供历史归属恢复。
+- 默认分区遍历从规范化模块根和目录项拼接绝对路径，直接装入载荷；显式 `--targets` 和普通规则仍走路径解析。仅在同次遍历包含可用的顶层分区且 `system/<分区>` 为直接解析到该根的目录链接时跳过重复遍历。列表继续输出完整 links。
+- opaque 判断复用已打开的目录流，首个非标记子项交回遍历器；标记优先级不变。自检入口 `Developer/tools/test_nomount_module_batch.py` 使用实际 CLI、重定位的启动脚本与宿主 keyring 夹具。
 - 同一批次即使有规则失败，KPM 仍消费整页；CLI 记录错误后清空发送缓存，继续下一页及其它分区。没有整批撤销或重发。扫描／发送失败最终返回非零，WebUI 同时检查退出码和状态标记。
-- 扫描跟随目录符号链接，按当前祖先链的 dev/ino 检测循环；不同别名各自扫描。load/unload/list 共用路径遍历。模块列表不限制为 64 个，链接归属使用绝对源路径和分区映射。
+- 扫描跟随目录符号链接，按当前祖先链的 dev/ino 检测返回祖先的别名；不同的正常别名各自扫描。load/unload/list 共用路径遍历：跟随来源时遇到 ELOOP 或返回祖先，告警后只跳过该项；权限、I/O 等错误仍归入原失败范围。显式指定的模块根无法解析时，操作仍失败。模块列表不限制为 64 个，链接归属使用绝对源路径和分区映射。
 - load/unload 共用父先子后的单次遍历：进入目录时先决定目录标记。非空 `.replace` 或 opaque 属性生成 opaque，优先于同目录 `.remove`；空 `.replace`／opaque 或单独 `.remove` 生成白化并覆盖该子树。普通目录只遍历，标记文件不再单独发规则。已有 `.replace` 足以决定规则时不依赖额外 xattr 查询成功。
 - `module unload` 只发送加载会生成的文件、白化和 opaque 路径。仅用于遍历的骨架目录不生成 DEL；按最终虚拟路径在命令内去重（UID 范围在本次命令中固定），覆盖重叠标记和分区别名，结束时释放临时集合。重复撤销或真正缺失的规则仍返回错误，批次失败后继续其它路径。
 - `module unload` 重扫当前模块目录并删除对应路径规则；源目录后来删除／改名，或不同模块路径重叠时，不具备历史归属恢复能力。固定 backing 绑定仍遵循前述契约。
@@ -621,3 +642,11 @@ nm module list --json
 - `nm_finish_topology_updates` 在管理解锁后把独占退役链交给原生 async；worker 使用原回收函数，等待 RCU 后释放路径／节点。不在 worker 修改活动拓扑。API 或任务内存不可用时同步完成；原生 async 的内联执行同样安全。初始化日志报告 async／synchronous，协议返回仍表示规则发布／撤销完成。
 - 自检入口 `Developer/tools/test_nomount_async.py` 使用当前生产拓扑与原规则 Oracle，保留三项实验的全部异步断言。原三项工具 `test_nomount_perf.py` 在实验提交 `3f6ebb7cc28c83e45869bdfafe98fd259af7e0e4` 上重放，原断言与证据留存。
 - 采纳记录（本地 `Developer/reports/2026-11-15-nomount-perf-decision.md`）绑定原 A/B/A 数据与实现选择；单项确认（本地 `Developer/reports/2026-11-15-nomount-async-confirmation.md`）记录差分审计、XQ-DQ72／5.15.189 点测和维护者 dynamic 验收。两份报告保存在本地 `dev` 分支归档中，不随 `main` 发布。DEL 前台延迟收益复现，本次 ADD p50 退步未复现；旧测法的因果归因仍未确定，固定等待不等于 worker 完成观测，p50 不代表尾延迟。DEV-110 报告更正经独立确认后已由维护者关闭；当前采用范围与交付状态见 [UPSTREAM](UPSTREAM.md#当前差异清单)。
+
+## 2.4.0 同步与别名去重（2026-12-21）
+
+- KPM 与配套 ZIP 冻结上游升至 `v2.4.0`（`950d2ca6193d26fcd460e39397c31758e04d06ae`），版本 `2.4.0-20261221`；控制协议升至 v24，配套模块兼容 22/23/24。
+- KPM 新增 16 字节 `nm_key_payload` 多页载荷与 `nm_copy_to_user_all()` 分片回写、`get_random_bytes`（`size_t` 原型）启动随机哈希盐；`nm_control_rules`、`nm_control_list`、`nm_execute_payload` 直接以 `size_t buffer_capacity` 参数承接多页容量，无冗余封装函数。权限不足继续返回 `-EPERM`。
+- 配套 CLI 接入 `nm rule list --mod` 与列表解码边界校验；`module load`（及 `--all`）按最深已存在父目录 `(st_dev, st_ino)` + 相对后缀（匹配 KPM 锚点语义）去重不同虚拟路径别名（同模块内跳过重复别名，跨模块 `--all` 复用首条虚拟路径以便 KPM 干净替换；同路径直接透传，保留显式规则范围冲突严格返回 `-EEXIST` 契约，解决 TST-007）；`module unload`（及 `--all`）改用两阶段 `nm_del_state`：遍历前通过 `NM_CMD_GET_LIST` 读取当前 UID 范围的活动显式规则（跳过 `NM_FLAG_VIRTUAL_DIR`），按同锚点分组避免重复发送 `DEL` 返回 `-ENOENT`（TST-006）；活动规则为空时仍发送首条路径保持 DEV-106 重复卸载报错契约，真实删除错误继续上报。
+- 配套 WebUI 同步 `v2.4.0` 的驱动检测（`detectDriver()` 改接 `nm_check_api`）、外部注入模块显示与热管理及样式／多语言更新；保留首页驱动类型徽标、`mods[].links` + 顶层 `rules` 归属计数与 `nm_dump_rules webui`（前置 `nm_check_api`）。
+- 宿主回归：`nomount/tools/test_cli_exec.py`（含 ASan+UBSan `CliAliasUnloadTests`、`TST-007` 别名加载去重与严格 `-EEXIST` 冲突用例）、`Developer/tools/test_nomount_module_cli.py`、`test_nomount_module_batch.py`、`test_nomount_dev106.py`、`test_nomount_dev107.py`、`test_nomount_dev108_109.py`、`test_nomount_dev111.py`、`test_nomount_v231_zip.py`、`test_nomount_failure_scope.py`、`test_nomount_rebind_dpath.py`、`test_nomount_driver_type.py`（含隔离浏览器 320px 窄屏与手动转储交互）同步适配多页签名与协议 24／25 夹具。

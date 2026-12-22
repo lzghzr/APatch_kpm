@@ -1,15 +1,18 @@
 --- a/index.js
 +++ b/index.js
-@@ -871,16 +871,40 @@
+@@ -917,21 +917,52 @@
      if (errno) throw new Error(stderr || 'Failed to read modules');
 
      const data = JSON.parse(stdout);
-+    for (const rule of data.rules) if (typeof rule.real === 'string') rule.real = rule.real.replace(/\/+/g, '/');
-     const modules = [];
+-    const modules = [];
++    const rules = data.rules || [];
++    for (const rule of rules) if (typeof rule.real === 'string') rule.real = rule.real.replace(/\/+/g, '/');
++    const candidates = [];
 +    const roots = new Map();
 +    const links = new Map();
      for (const m of data.mods) {
-         if (!m.hasInjectable) continue;
+-        const external = !m.hasInjectable && (m.fileCount > 0 || externalSnapshots.has(m.modId));
+-        if (!m.hasInjectable && !external) continue;
 -        modules.push({
 +        const mod = {
              modId: m.modId,
@@ -17,19 +20,22 @@
              disable: m.disable,
              skipMount: m.skipMount,
 -            fileCount: m.fileCount,
--        });
 +            fileCount: 0,
+             hasInjectable: !!m.hasInjectable,
+-            external,
+-        });
++            external: false,
 +        };
-+        modules.push(mod);
++        candidates.push(mod);
 +        if (!roots.has(m.root)) roots.set(m.root, []);
 +        roots.get(m.root).push(mod);
-+        for (const link of m.links) {
++        for (const link of m.links || []) {
 +            if (!links.has(link.virtual)) links.set(link.virtual, []);
 +            links.get(link.virtual).push({ mod, real: link.real, dir: link.dir });
 +        }
-+    }
-+
-+    for (const { virtual, real } of data.rules) {
+     }
+
++    for (const { virtual, real } of rules) {
 +        const owners = new Set();
 +        for (let path = real; path; path = path.slice(0, path.lastIndexOf('/'))) {
 +            for (const mod of roots.get(path) || []) owners.add(mod);
@@ -41,21 +47,32 @@
 +            }
 +        }
 +        for (const mod of owners) mod.fileCount++;
-     }
-
++    }
++
++    const modules = [];
++    for (const mod of candidates) {
++        const external = !mod.hasInjectable && (mod.fileCount > 0 || externalSnapshots.has(mod.modId));
++        if (!mod.hasInjectable && !external) continue;
++        mod.external = external;
++        modules.push(mod);
++    }
++
      for (const mod of modules) {
-@@ -947,13 +971,13 @@
+         const { fileCount, disable, skipMount } = mod;
+         mod.statusKey = fileCount > 0
+@@ -998,6 +1029,7 @@
          for (const mod of moduleInfo) frag.appendChild(buildModuleCard(mod));
          listContainer.replaceChildren(frag);
      } catch (e) {
 +        if (renderId !== currentRenderId) return;
          renderTextState(listContainer, 'error-message', `Error: ${e.message}`);
+         viewLoadState['view-modules'] = false;
      }
- }
+@@ -1005,7 +1037,6 @@
 
  let initialModulesPromise;
  const readInitialModules = () => initialModulesPromise ||= readModules().catch(e => { initialModulesPromise = null; throw e; });
 -readInitialModules();
 
- async function loadModule(modId) {
-     const modPath = `${MOD_DIR}/${modId}`;
+ function ruleUidArgs(r) {
+     const a = [];

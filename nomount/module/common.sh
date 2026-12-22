@@ -24,17 +24,48 @@ nm_check_cli() {
     esac
 }
 
-# 首项是线协议号，不是内核版本或 KPM 发布版本；只接受本包验证过的 v22/v23 ABI。
+# 首项是线协议号，不是内核版本或 KPM 发布版本；只接受本包验证过的 v22/v23/v24 ABI。
 nm_check_api() {
     [ -x "$NM_BIN" ] || return 1
     NM_DRIVER_VERSION=$("$NM_BIN" version 2>/dev/null) || return 1
     [ -n "$NM_DRIVER_VERSION" ] || return 1
     case "${NM_DRIVER_VERSION%% *}" in
-        22|23) ;;
-        *) printf 'nm: unsupported protocol: %s (supported: 22, 23)\n' "$NM_DRIVER_VERSION" >&2; return 1 ;;
+        22|23|24) ;;
+        *) printf 'nm: unsupported protocol: %s (supported: 22, 23, 24)\n' "$NM_DRIVER_VERSION" >&2; return 1 ;;
     esac
     isolated_state=$("$NM_BIN" uid block_isolated 2>/dev/null) || return 1
     case "$isolated_state" in 0|1) return 0 ;; *) return 1 ;; esac
+}
+
+# 只用于 WebUI；接口已通过 nm_check_api，类型不参与安装或启动判据。
+nm_driver_type() {
+    case "${1#* }" in
+        '(KPM '?*')') printf '%s\n' kpm; return ;;
+    esac
+
+    local modules state version sys=/sys/module
+    if modules=$(cat /proc/modules 2>/dev/null) &&
+        state=$(printf '%s\n' "$modules" | awk '$1 == "nomount" {
+            print (NF >= 6 && $2 ~ /^[0-9]+$/ && $3 ~ /^([0-9]+|-)$/ ? $5 : "Unknown")
+        }'); then
+        # 新版 LKM 没有模块目录。存在但版本不可读或冲突时不能据此推断。
+        if [ "$state" = Live ] && [ -x "$sys" ] && [ ! -e "$sys/nomount" ]; then
+            printf '%s\n' lkm
+            return
+        fi
+        if version=$(cat "$sys/nomount/version" 2>/dev/null) && [ "$version" = "$1" ]; then
+            case "$state" in
+                Live) printf '%s\n' lkm; return ;;
+                '')
+                    if [ ! -e "$sys/nomount/initstate" ]; then
+                        printf '%s\n' built-in
+                        return
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+    printf '%s\n' unknown
 }
 
 nm_restore_exclusions() {
@@ -70,4 +101,9 @@ nm_dump_rules() {
         [ -z "$line" ] || log -t nomount -p i "$line" || exit 1
     done || return 1
     log -t nomount -p i "rules dump end"
+}
+
+# 兼容上游脚本与外部调用入口，复用本模块只读接口检查与规则转储。
+dump_all_rules_logcat() {
+    nm_check_api >/dev/null 2>&1 && nm_dump_rules "$@"
 }

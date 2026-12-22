@@ -27,6 +27,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / 'nomount/tools'))
     import inspect_target
+    from offset_source import read_offsets
     reference = json.loads(args.reference.read_text())
     image = inspect_target.unpack_target(args.image).data
     assert reference['image_sha256'] == sha(args.image.read_bytes())
@@ -63,7 +64,8 @@ def main():
     data = btf.data()
     records, strings = host.index_btf(data)
     common = (root / 'kpm_utils.h').read_text().split('// BTF\n', 1)[1].rsplit('#endif', 1)[0]
-    source = (root / 'nomount/nm_structs.h').read_text() + (root / 'nomount/nm_offsets.c').read_text()
+    offsets, parts = read_offsets(root / 'nomount/nm_offsets.c')
+    source = (root / 'nomount/nm_structs.h').read_text() + offsets
     source = source.replace('#include "nm_btf.c"', (root / 'nomount/nm_btf.c').read_text())
     source = source.replace('__attribute__((section(".data.re_offsets"), used))', '')
     prelude = r'''
@@ -219,7 +221,8 @@ int main(int argc, char** argv) {
                     '-fsanitize=address,undefined', '-fno-omit-frame-pointer', str(path), '-o', str(binary)], check=True)
     result = subprocess.run([str(binary), str(args.output / 'synthetic.btf')], text=True, capture_output=True, check=True)
     assert not result.stderr, result.stderr
-    sources = [Path(__file__), root / 'nomount/nm_structs.h', root / 'nomount/nm_offsets.c',
+    sources = [Path(__file__), root / 'nomount/tools/offset_source.py', *parts,
+               root / 'nomount/nm_structs.h', root / 'nomount/nm_offsets.c',
                root / 'nomount/nm_btf.c', root / 'kpm_utils.h', root / 're_kernel/tools/test_btf.py']
     (args.output / 'receipt.json').write_text(json.dumps({
         'scope': 'Developer 真实入口执行 + 合成 BTF；不证明 native VFS 回调、并发或实机行为',

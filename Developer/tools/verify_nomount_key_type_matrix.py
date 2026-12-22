@@ -14,7 +14,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'nomount/tools'))
 import inspect_target
-from test_directory_abis import function
+from offset_source import read_offsets
+from test_nomount_v230 import function_source as function
 import derive_operation_tails as tails
 
 
@@ -59,7 +60,7 @@ def config(raw):
 
 
 def common_source():
-    src = (ROOT / 'nomount/nm_offsets.c').read_text()
+    src, _ = read_offsets(ROOT / 'nomount/nm_offsets.c')
     c = '''#include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -82,8 +83,9 @@ static unsigned long kallsyms_lookup_name(const char* name){return kallsyms_look
                  'nm_zero64', 'nm_store_at', 'nm_find_mutex_size', 'nm_compare',
                  'nm_find_key_preparse_data_legacy', 'nm_find_key_preparse_data',
                  'calculate_function_mutex_offsets', 'calculate_function_control_offsets',
-                 'nm_page_address', 'nm_load_unscaled', 'nm_check_key_name_legacy', 'nm_find_key_registration',
-                 'nm_check_key_name', 'nm_pair_store_at', 'nm_max_signed64', 'nm_find_key_callback_slot_legacy',
+                 'nm_page_address', 'nm_load_unscaled', 'nm_check_key_name_legacy', 'nm_pair_store_at',
+                 'nm_frame_push', 'nm_frame_save_19_23',
+                 'nm_find_key_registration', 'nm_check_key_name', 'nm_max_signed64', 'nm_find_key_callback_slot_legacy',
                  'nm_find_key_callback_slot', 'nm_code_matches', 'calculate_function_key_callbacks',
                  'nm_find_key_type_link_legacy', 'nm_find_key_type_link', 'calculate_function_key_type_size',
                  'nm_validate_control_layout'):

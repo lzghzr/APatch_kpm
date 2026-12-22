@@ -69,6 +69,9 @@ static int nm_activate_xattr_extra_locked(void) {
             || acl == nm_xattr_list_target || acl == nm_xattr_set_acl_target || acl == nm_xattr_acl_target))
       return -EINVAL;
     bool unavailable = false;
+#ifndef CONFIG_KPM_BASELINES
+    bool readonly_pair = false;
+#endif
     int rc = calculate_btf_xattr_remove(context, &unavailable);
     if (rc == -ENODATA && unavailable) {
 #ifdef CONFIG_KPM_BASELINES
@@ -85,9 +88,22 @@ static int nm_activate_xattr_extra_locked(void) {
         nm_log_info("xattr: extra entries unavailable without source lock evidence; writes remain closed\n");
         return 0;
       }
-      if (nm_setattr_status)
-        return nm_setattr_status;
-      rc = calculate_function_xattr_remove(context, &nm_setattr_layout);
+      if (nm_setattr_status) {
+        // Android 双槽前缀：写入口已接入且关闭，删除和内部 list 必须成对确认。
+        if (nm_setattr_status != -EOPNOTSUPP || acl || context || struct_offset.getattr_context_kind
+            || struct_offset.permission_abi
+            || struct_offset.iop_getattr != offsetof(struct nm_inode_android_link_prefix, getattr)
+            || !nm_xattr_writes_ready || nm_xattr_write_status != -EOPNOTSUPP || nm_xattr_set_acl_target)
+          return nm_setattr_status;
+        if (list == nm_xattr_list_target)
+          return -EINVAL;
+        if (nm_setattr_derivation_status != -EOPNOTSUPP && nm_setattr_derivation_status != -ENOENT)
+          return nm_setattr_derivation_status ? nm_setattr_derivation_status : -EINVAL;
+        readonly_pair = true;
+        rc = 0;
+      } else {
+        rc = calculate_function_xattr_remove(context, &nm_setattr_layout);
+      }
 #endif
     }
     if (rc)
@@ -98,7 +114,9 @@ static int nm_activate_xattr_extra_locked(void) {
 #ifdef CONFIG_KPM_BASELINES
       return rc;
 #else
-      rc = calculate_function_xattr_internal_list(context);
+      rc = readonly_pair ? calculate_function_xattr_readonly_pair() : calculate_function_xattr_internal_list(context);
+    else if (!rc && readonly_pair)
+      return -EOPNOTSUPP;
 #endif
     if (rc)
       return rc;

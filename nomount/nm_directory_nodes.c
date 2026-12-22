@@ -89,7 +89,7 @@ static int nm_emit_children(struct nm_directory_node* node, struct nm_dir_contex
         length = leaf->child_len;
         memcpy(name, leaf->paths + leaf->v_len - length, length);
         number = leaf->v_ino;
-        type = rule->flags & NM_FLAG_IS_DIR ? 4 : 8;  // DT_DIR / DT_REG。
+        type = rule->flags & NM_FLAG_IS_DIR ? 4 : nm_rule_is_symlink(rule) ? 10 : 8;  // DT_DIR / DT_LNK / DT_REG。
       }
     }
     nm_rcu_read_unlock();
