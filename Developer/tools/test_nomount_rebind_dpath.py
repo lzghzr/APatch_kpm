@@ -26,7 +26,8 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uint16_t u16;
 struct rcu_head {void*next,*func;};
 struct dentry;struct nm_inode_info;
 struct nm_path {void*mnt;struct dentry*dentry;};
-struct inode {unsigned mode;struct nm_inode_info*info;};
+struct inode {unsigned mode;struct nm_inode_info*info;int64_t size;};
+static const struct {int inode_size;} struct_offset={offsetof(struct inode,size)};
 struct dentry {int fd;unsigned refs;struct inode inode;char last[PATH_MAX];};
 #define ERR_PTR(x) ((void*)(intptr_t)(x))
 #define PTR_ERR(x) ((int)(intptr_t)(x))
@@ -70,7 +71,8 @@ static char*host_d_path(const struct nm_path*p,char*buf,int len){
  char*out=buf+len-n;memcpy(out,current,n);return out;
 }
 static void*kallsyms_lookup_name_by_suffix(const char*n){assert(!strcmp(n,"d_path"));return missing?NULL:host_d_path;}
-struct file {int fd;struct file*backing;};
+struct file {int fd;struct file*backing;struct inode*inode;};
+static struct inode*nm_file_inode(struct file*f){return f->inode;}
 struct kiocb;struct iov_iter {char*data;size_t count;};
 struct nm_kiocb_head {struct file*ki_filp;int64_t ki_pos;void*ki_complete;};
 struct nm_file_io_callbacks {long(*read_iter)(struct kiocb*,struct iov_iter*);};
@@ -86,7 +88,8 @@ static const struct nm_file_io_callbacks*nm_file_io(const void*p){return p;}
 static int(*nm_backing_open_permission)(const struct nm_path*);
 static int(*nm_backing_write_open_permission)(const struct nm_path*,unsigned);
 static struct file*kf_nm_dentry_open(const struct nm_path*p,int flags,const void*c){
- assert(!flags&&!c);struct file*f=calloc(1,sizeof(*f));assert(f);f->fd=dup(p->dentry->fd);assert(f->fd>=0);return f;
+ assert(!flags&&!c);struct file*f=calloc(1,sizeof(*f));assert(f);f->fd=dup(p->dentry->fd);assert(f->fd>=0);
+ struct stat st;assert(!fstat(f->fd,&st));f->inode=&p->dentry->inode;f->inode->size=st.st_size;return f;
 }
 static void kf_nm_fput(struct file*f){assert(!close(f->fd));free(f);}
 '''
@@ -112,7 +115,8 @@ int main(int argc,char**argv){
  snprintf(folder,sizeof(folder),"%s/folder",argv[1]);assert(!mkdir(folder,0700));snprintf(cross,sizeof(cross),"%s/cross",folder);
  write_file(original,"original inode");
  struct nomount_rule*rule=nm_alloc_rule(original,strlen(original),0,0);assert(!IS_ERR(rule));
- struct nm_inode_info info={0};nm_bind_inode_path(&info,rule);struct inode outer={.info=&info};struct file fd={0};assert(!nm_open(&outer,&fd));
+ struct nm_inode_info info={0};nm_bind_inode_path(&info,rule);struct inode outer={.mode=S_IFREG,.info=&info};struct file fd={0};assert(!nm_open(&outer,&fd));
+ assert(outer.size==strlen("original inode"));
  struct nm_rule_array*array=calloc(1,sizeof(*array)+2*sizeof(rule));array->count=1;array->rules[0]=rule;
  struct nomount_leaf*leaf=calloc(1,sizeof(*leaf)+4096);leaf->rules=array;leaf->v_len=2;memcpy(leaf->paths,"/v",2);
  struct nm_topology_leaf entry={.leaf=leaf};nm_topology_leaves=&entry;
@@ -127,7 +131,8 @@ int main(int argc,char**argv){
  assert(!pthread_join(thread,NULL));expect_list(cross);
  assert(!unlink(cross));char deleted[PATH_MAX+16];snprintf(deleted,sizeof(deleted),"%s (deleted)",cross);expect_list(deleted);content(&fd,"original inode");
  write_file(cross,"replacement inode");expect_list(deleted);content(&fd,"original inode");
- struct nm_inode_info after={0};nm_bind_inode_path(&after,rule);struct inode later={.info=&after};struct file fresh={0};assert(!nm_open(&later,&fresh));content(&fresh,"original inode");
+ struct nm_inode_info after={0};nm_bind_inode_path(&after,rule);struct inode later={.mode=S_IFREG,.info=&after};struct file fresh={0};assert(!nm_open(&later,&fresh));content(&fresh,"original inode");
+ assert(later.size==strlen("original inode"));
  struct nomount_rule*newrule=nm_alloc_rule(cross,strlen(cross),0,0);assert(!IS_ERR(newrule)&&newrule->r_path.dentry!=rule->r_path.dentry);
  array->rules[0]=newrule;expect_list(cross);content(&fd,"original inode");array->rules[0]=rule;
  // Legitimate suffix remains plain native text; no suffix-to-state conversion.
@@ -207,7 +212,9 @@ def check_binding(output):
     for name in ('nm_trim_path','nm_rule_path_valid','nm_alloc_rule','nm_rule_put'):
         source+=function('nomount/nm_rules.c',name)
     source+=function('nomount/nm_inode.c','nm_bind_inode_path')
-    for name in ('nm_open','nm_release','nm_read_iter'):
+    for name in ('nm_inode_size','nm_refresh_inode_size'):
+        source+=function('nomount/nm_offsets.c',name)
+    for name in ('nm_refresh_file_size','nm_open','nm_release','nm_read_iter'):
         source+=function('nomount/nm_file.c',name)
     source+=function('nomount/control/nm_control.c','nm_control_list')+TEST
     files=output.resolve()/'files';files.mkdir()

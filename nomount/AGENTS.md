@@ -4,6 +4,8 @@
 
 评估或同步上游前先读 [当前差异清单](UPSTREAM.md#当前差异清单)。发现移植实现与上游不一致时写入 `UPSTREAM.md`，按「待处理」「已处理」「有意保留」分类，注明比较基线、影响、取舍与验证阶段；处理后同步实现依据和状态，候选完成不等于独立复核或验收完成，不另建平行待办。
 
+对齐上游以用户可见行为和接口契约为准。KPM 已提供更直接的能力时优先复用，说明取舍并用同一判据验证，不要求照搬上游实现。
+
 ## 目标与输入
 
 - 首轮目标为用户提供的 `boot_los23.2.img`，内核版本 `4.19.325-cip134-st18-perf-g7fc8455b2fa8`。
@@ -642,6 +644,21 @@ nm module list --json
 - `nm_finish_topology_updates` 在管理解锁后把独占退役链交给原生 async；worker 使用原回收函数，等待 RCU 后释放路径／节点。不在 worker 修改活动拓扑。API 或任务内存不可用时同步完成；原生 async 的内联执行同样安全。初始化日志报告 async／synchronous，协议返回仍表示规则发布／撤销完成。
 - 自检入口 `Developer/tools/test_nomount_async.py` 使用当前生产拓扑与原规则 Oracle，保留三项实验的全部异步断言。原三项工具 `test_nomount_perf.py` 在实验提交 `3f6ebb7cc28c83e45869bdfafe98fd259af7e0e4` 上重放，原断言与证据留存。
 - 采纳记录（本地 `Developer/reports/2026-11-15-nomount-perf-decision.md`）绑定原 A/B/A 数据与实现选择；单项确认（本地 `Developer/reports/2026-11-15-nomount-async-confirmation.md`）记录差分审计、XQ-DQ72／5.15.189 点测和维护者 dynamic 验收。两份报告保存在本地 `dev` 分支归档中，不随 `main` 发布。DEL 前台延迟收益复现，本次 ADD p50 退步未复现；旧测法的因果归因仍未确定，固定等待不等于 worker 完成观测，p50 不代表尾延迟。DEV-110 报告更正经独立确认后已由维护者关闭；当前采用范围与交付状态见 [UPSTREAM](UPSTREAM.md#当前差异清单)。
+
+## 2.4.1 同步（2026-12-28）
+
+- 线协议仍为 v24。`nm_control_rules` 在校验后统一 ADD 与 DEL 的键：仅 `(0, UINT_MAX, 0, 0)` 转为默认规则。GET_LIST 输出存储值。其余范围、排除项和内部拓扑调用沿用原语义。
+- `module unload` 收齐列表后按目标分组，精确作用域优先；仅请求无排除的完整范围且该组没有精确记录时，才从默认记录查路径和归属。DEL 仍发原始请求范围。不能根据协议号推断存储编码，也不能因精确记录属于别的模块而改删默认记录。
+- `nm_llseek` 沿用 open 持有的 backing file，失败不回写外层位置。成功时以 backing 的位置为准；END／DATA／HOLE 只为普通文件刷新已验证的 `i_size`。目录位置协议、属性时间、偏移表不变。
+- 普通文件打开成功、同步写入返回正数和上述定位成功后共用 `nm_refresh_file_size`。从本次 backing 的 inode 取长度，最多采样两次；不根据写入量或返回位置推算。打开后外部改源到下次刷新之间，普通文件 `FIONREAD` 可能仍见旧值。
+- `Developer/tools/test_nomount_file_size.py --output <新目录>` 检查缓存重开、自写、双 FD 交错和两种时间布局；`probe_nomount_fionread.py` 单独记录外部改源的差异，保留不一致时的非零退出码。
+- 宿主回归：`Developer/tools/test_nomount_seek.py`、`test_nomount_failure_scope.py`、`test_nomount_unload_scope.py` 和 `probe_nomount_uid_scope.py`（`local` 表示原 KPM 编码，`b80b8d5` 表示规范化编码）。配套 ZIP 实际页面用 `test_nomount_palette_dom.py` 检查主题、重载和翻译。
+
+## 配套 ZIP 撤销与恢复（2026-12-23）
+
+- 锚点用于识别同一目标，不代表归属。以 `GET_LIST` 返回的 UID 范围、排除范围与当前实际来源为准，按完整目录边界核对模块根。目录链接指向根外时，要求虚拟路径和解析后的来源同时相符。白化没有来源，只按白化标记和完全相同的虚拟路径匹配；同路径同范围的白化无法区分历史来源。
+- 单模块、`--only` 和全量撤销共用此判据。先扫到非所属模块不消耗该组；所有所选模块扫完仍无匹配时保留活动规则并报告 `ENOENT`。确实没有活动规则时沿用 DEV-106，按组发一次删除并传播结果。保留 TST-006/007 的去重与跨模块覆盖语义。
+- 外部模块在本页按模块及完整删除键保存已撤销、未恢复的规则。撤销失败后重读活动列表，恢复成功逐条移出，全部恢复即清理。部分恢复后卡片显示实有条数，按钮继续恢复。重新打开 WebView 不保留会话。
 
 ## 2.4.0 同步与别名去重（2026-12-21）
 

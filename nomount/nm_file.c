@@ -22,6 +22,13 @@ static int nm_prepare_file_functions(void) {
   return kfunc(nm_dentry_open) && kfunc(nm_fput) && kfunc(nm_vfs_llseek) && kfunc(nm_readonly_mmap) ? 0 : -ENOENT;
 }
 
+// open 和 seek 也服务目录。长度只取自本次打开的普通文件，不用当前位置或写入量推算。
+static void nm_refresh_file_size(struct inode* inode, struct file* backing) {
+  struct inode* source = nm_file_inode(backing);
+  if (inode && source && (nm_inode_mode(inode) & 0170000) == 0100000 && (nm_inode_mode(source) & 0170000) == 0100000)
+    nm_refresh_inode_size(inode, source);
+}
+
 static int nm_open(struct inode* inode, struct file* file) {
   unsigned int flags = nm_file_flags(file);
   // O_TRUNC也要求源写权限，包括O_RDONLY|O_TRUNC。源open后，外层VFS继续经setattr截断。
@@ -51,6 +58,7 @@ static int nm_open(struct inode* inode, struct file* file) {
       kfunc(nm_dentry_open)(&info->r_path, nm_file_flags(file) & ~(0100U | 0200U | 0400U), nm_file_cred(file));
   if (IS_ERR(backing))
     return PTR_ERR(backing);
+  nm_refresh_file_size(inode, backing);
   nm_set_file_private(file, backing);
   return 0;
 }
@@ -69,7 +77,11 @@ static int64_t nm_llseek(struct file* file, int64_t offset, int whence) {
     return -EINVAL;
   *nm_file_position(backing) = *nm_file_position(file);
   int64_t rc = kfunc(nm_vfs_llseek)(backing, offset, whence);
+  if (rc < 0)
+    return rc;
   *nm_file_position(file) = *nm_file_position(backing);
+  if (whence == 2 || whence == 3 || whence == 4)  // SEEK_END / SEEK_DATA / SEEK_HOLE
+    nm_refresh_file_size(nm_file_inode(file), backing);
   return rc;
 }
 
@@ -107,6 +119,8 @@ static long nm_write_iter(struct kiocb* request, struct iov_iter* iter) {
   iocb->ki_filp = backing;
   long rc = callback(request, iter);
   iocb->ki_filp = outer;
+  if (rc > 0)
+    nm_refresh_file_size(nm_file_inode(outer), backing);
   return rc;
 }
 

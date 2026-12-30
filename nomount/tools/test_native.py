@@ -45,7 +45,12 @@ typedef uint64_t u64;
 #define CONFIG_KPM_BASELINES 1
 #define kfunc_def(n) (*kf_##n)
 #define kfunc(n) kf_##n
-#define pr_err(...) ((void)0)
+#define nm_log_error(...) ((void)0)
+static int nm_find_vmalloc_range(const uint32_t* src, uintptr_t vfree, uintptr_t kfree, uintptr_t range[2]) {
+  // Only the missing-dependency branch is exercised; never decode host functions as ARM64.
+  assert(src && kfree && !vfree);
+  return -ENOENT;
+}
 struct rcu_head { struct rcu_head* next; void (*func)(struct rcu_head*); };
 typedef void (*rcu_callback_t)(struct rcu_head*);
 static unsigned long kallsyms_lookup_name_by_suffix(const char*);
@@ -54,20 +59,27 @@ struct fake_file { void* inode; int64_t pos; };
 static struct inode* nm_file_inode(const void* file) { return ((const struct fake_file*)file)->inode; }
 '''
     source = prelude + (root / 'nomount/nm_structs.h').read_text()
-    offsets = (root / 'nomount/nm_offsets.c').read_text().split('static struct inode* nm_file_inode', 1)[0]
+    offsets = (root / 'nomount/nm_offsets.c').read_text().split('static int nm_dir_emit(', 1)[0]
     source += offsets.replace('__attribute__((section(".data.re_offsets"), used))', '')
     source += (root / 'nomount/nm_protocol.h').read_text() + (root / 'nomount/nm_native.c').read_text()
     source += (root / 'nomount/nm_operations.c').read_text()
     reference = json.loads(args.reference.read_text())
-    types = reference['type_sizes_and_offsets']
-    sizes = {name: types[kind]['size'] for name, kind in (
+    # Both the original reference and the retained static configuration provide these exact sizes.
+    fields = (
         ('file_ops_size', 'file_operations'), ('inode_ops_size', 'inode_operations'),
-        ('super_ops_size', 'super_operations'), ('dentry_ops_size', 'dentry_operations'), ('key_type_size', 'key_type'))}
+        ('super_ops_size', 'super_operations'), ('dentry_ops_size', 'dentry_operations'), ('key_type_size', 'key_type'))
+    if 'type_sizes_and_offsets' in reference:
+        sizes = {name: reference['type_sizes_and_offsets'][kind]['size'] for name, kind in fields}
+    else:
+        sizes = {name: reference['offsets'][name] for name, _ in fields}
+    assert all(type(size) is int and 0 < size <= 4096 and size % 8 == 0 for size in sizes.values())
     source += '\nstatic void target_sizes(void) {\n' + '\n'.join(
         f'struct_offset.{name} = {value};' for name, value in sizes.items()) + '\n}\n'
     source += r'''
 static const char* missing;
 static int authorized = 1, read_depth, sync_calls, free_calls, copy_calls, execute_calls, setpos_calls, iterate_calls;
+static bool have_classifier = true, have_multipage;
+static size_t expected_size = sizeof(struct nm_payload);
 static int dup_error, short_copy, setpos_error, native_error, original_calls;
 static int alloc_error, ops_allocations, ops_frees;
 static uintptr_t observed_address;
@@ -81,6 +93,13 @@ static void host_call_rcu(struct rcu_head* head, rcu_callback_t callback) {
   assert(!pending_head); pending_head = head; pending_callback = callback;
 }
 static void host_free(const void* ptr) { free_calls++; free((void*)ptr); }
+static void* host_kmalloc(unsigned long size, unsigned int flags) {
+  assert(flags == 0);
+  if (alloc_error) return NULL;
+  void* out = NULL; assert(!posix_memalign(&out, 64, size));
+  memset(out, 0xaa, size); ops_allocations++; return out;
+}
+static bool host_is_vmalloc_addr(const void* ptr) { return false; }
 static void* host_vzalloc(unsigned long size) {
   if (alloc_error) return NULL;
   void* out = NULL; assert(!posix_memalign(&out, 4096, size)); memset(out, 0, size);
@@ -92,6 +111,12 @@ static void* host_memdup(const void* address, size_t size) {
   observed_address = (uintptr_t)address; assert(size == sizeof(user));
   if (dup_error) return ERR_PTR(dup_error);
   void* out = malloc(size); assert(out); memcpy(out, &user, size); return out;
+}
+static void* host_vmemdup(const void* address, size_t size) {
+  observed_address = (uintptr_t)address;
+  assert(size == expected_size && size > sizeof(user));
+  void* out = host_vzalloc(size); assert(out);
+  memcpy(out, &user, sizeof(user)); return out;
 }
 static int64_t host_setpos(void* file, int64_t pos, int64_t max) {
   assert(max == INT64_MAX); setpos_calls++;
@@ -105,7 +130,8 @@ static int host_iterate(void* file, struct nm_dir_context* ctx) {
 static int host_original(void* file, struct nm_dir_context* ctx) {
   assert(file && ctx); original_calls++; return 17;
 }
-static int host_execute(struct nm_payload* payload) {
+static int host_execute(struct nm_payload* payload, size_t capacity) {
+  assert(capacity == expected_size - offsetof(struct nm_payload, buffer));
   execute_calls++;
   assert(payload != &user && payload->status == 0);
   // 用户在执行期间改写原页，执行器仍只读自己的快照。
@@ -114,6 +140,10 @@ static int host_execute(struct nm_payload* payload) {
   return -ENOENT;
 }
 static int compat_copy_to_user(void* address, const void* data, int size) {
+  if (expected_size > sizeof(user)) {
+    assert((uintptr_t)address == observed_address && size == offsetof(struct nm_payload, buffer));
+    copy_calls++; memcpy(&user, data, size); return size;
+  }
   assert((uintptr_t)address == observed_address && size == sizeof(user)); copy_calls++;
   if (short_copy) return size - 1;
   memcpy(&user, data, size); return size;
@@ -125,6 +155,11 @@ static unsigned long kallsyms_lookup_name_by_suffix(const char* name) {
   if (!strcmp(name, "synchronize_rcu")) return (uintptr_t)host_sync;
   if (!strcmp(name, "call_rcu")) return (uintptr_t)host_call_rcu;
   if (!strcmp(name, "kfree")) return (uintptr_t)host_free;
+  if (!strcmp(name, "__kmalloc")) return (uintptr_t)host_kmalloc;
+  if (!strcmp(name, "kvfree") || !strcmp(name, "vfree_atomic")) return (uintptr_t)host_vfree;
+  if (!strcmp(name, "is_vmalloc_addr")) return have_classifier ? (uintptr_t)host_is_vmalloc_addr : 0;
+  if (!strcmp(name, "vmemdup_user")) return have_multipage ? (uintptr_t)host_vmemdup : 0;
+  if (!strcmp(name, "__kmalloc_noprof") || !strcmp(name, "vzalloc_noprof")) return 0;
   if (!strcmp(name, "vzalloc")) return (uintptr_t)host_vzalloc;
   if (!strcmp(name, "vfree")) return (uintptr_t)host_vfree;
   if (!strcmp(name, "capable")) return (uintptr_t)host_capable;
@@ -135,10 +170,14 @@ static unsigned long kallsyms_lookup_name_by_suffix(const char* name) {
 }
 int main(void) {
   const char* names[] = {"__rcu_read_lock", "__rcu_read_unlock", "synchronize_rcu", "call_rcu", "kfree",
-                        "capable", "memdup_user", "vfs_setpos", "iterate_dir", "vzalloc", "vfree"};
+                        "capable", "memdup_user", "vfs_setpos", "iterate_dir", "vzalloc", "vfree",
+                        "__kmalloc", "kvfree", "vfree_atomic"};
   for (unsigned int i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    // vfree is a dependency only when there is no exported address classifier.
+    have_classifier = strcmp(names[i], "vfree") != 0;
     missing = names[i]; assert(nm_prepare_native() == -ENOENT);
   }
+  have_classifier = true; missing = "vfree"; assert(nm_prepare_native() == 0);
   missing = NULL; assert(nm_prepare_native() == 0);
   nm_rcu_read_lock(); assert(read_depth == 1); nm_rcu_read_unlock(); assert(read_depth == 0);
   nm_rcu_synchronize(); assert(sync_calls == 1);
@@ -167,6 +206,18 @@ int main(void) {
   uint32_t compat_address = 0xfedcba98;
   assert(nm_exchange_payload(&compat_address, 4, host_execute) == -ECANCELED);
   assert(observed_address == (uint64_t)compat_address);
+  struct nm_key_payload desc = {.user_addr = address, .total_size = sizeof(user)};
+  assert(nm_exchange_payload(&desc, sizeof(desc), host_execute) == -ECANCELED);
+  desc.total_size *= 2;
+  int old_calls_payload = execute_calls;
+  assert(nm_exchange_payload(&desc, sizeof(desc), host_execute) == -EOPNOTSUPP);
+  assert(execute_calls == old_calls_payload);
+  have_multipage = true; assert(nm_prepare_native() == 0);
+  expected_size = desc.total_size;
+  user.buffer[0] = 'X';
+  assert(nm_exchange_payload(&desc, sizeof(desc), host_execute) == -ECANCELED);
+  assert(execute_calls == old_calls_payload + 1 && user.status == -ENOENT && user.buffer[0] == 'X');
+  expected_size = sizeof(user);
   authorized = 0; int before = execute_calls, copies = copy_calls;
   assert(nm_exchange_payload(NULL, 8, host_execute) == -EPERM);
   assert(execute_calls == before && copy_calls == copies); authorized = 1;
@@ -210,11 +261,11 @@ int main(void) {
     fixture.write_text(source)
     binary = args.output / 'native'
     subprocess.run(['clang', '-Wall', '-Werror', '-Wno-unused-function', '-fsanitize=address,undefined',
-                    '-fno-omit-frame-pointer', '-g', str(fixture), '-o', str(binary)], check=True)
+                    '-iquote', str(root / 'nomount'), '-fno-omit-frame-pointer', '-g', str(fixture), '-o', str(binary)], check=True)
     run = subprocess.run([str(binary)], check=True, text=True, capture_output=True)
     assert not run.stderr, run.stderr
     inputs = [Path(__file__), root / 'nomount/nm_native.c', root / 'nomount/nm_structs.h', root / 'nomount/nm_protocol.h',
-              root / 'nomount/nm_offsets.c', root / 'nomount/nm_operations.c']
+              root / 'nomount/nm_offsets.c', root / 'nomount/nm_operations.c', root / 'nomount/nm_memory.c']
     (args.output / 'receipt.json').write_text(json.dumps({
         'scope': 'Developer host interface contract checks; no concurrency, CFI, key registration or device proof',
         'symbols_sha256': sha(args.symbols), 'target_dependencies': {n: entries[n] for n in dependencies},

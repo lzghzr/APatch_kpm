@@ -1,8 +1,8 @@
 id=nomount
 metamodule=true
 name=NoMount-kpm
-version=v2.4.0-20261221
-versionCode=20261221
+version=v2.4.1-20261228
+versionCode=20261228
 author=maxsteeel, Codex
 description=通过 NoMount KPM 加载模块中的系统应用和文件。
 updateJson=https://github.com/lzghzr/APatch_kpm/releases/latest/download/NoMount-kpm.json

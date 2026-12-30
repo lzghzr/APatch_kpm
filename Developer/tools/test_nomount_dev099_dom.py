@@ -107,7 +107,7 @@ setTimeout(async () => {
 '''
 
 
-def main():
+def main(window_size='1100,900'):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--zip',required=True,type=Path)
     p.add_argument('--browser',required=True,type=Path)
@@ -129,7 +129,7 @@ def main():
     browser_log=(out/'browser.log').open('w')
     process=subprocess.Popen([str(args.browser),'--headless','--disable-gpu','--no-first-run',
         '--disable-background-networking','--disable-component-update','--remote-debugging-port=0',
-        '--user-data-dir='+str(out/'profile'),'--window-size=1100,900',
+        '--user-data-dir='+str(out/'profile'),'--window-size='+window_size,
         f'http://127.0.0.1:{server.server_port}/'],stdout=browser_log,stderr=browser_log)
     try:
         port_file=out/'profile'/'DevToolsActivePort'

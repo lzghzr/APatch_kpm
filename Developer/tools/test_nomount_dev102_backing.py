@@ -197,7 +197,9 @@ def main():
     original=(out/'oracle/rules.c').read_text();source=original.replace('int main(void) {','int rules_oracle_main(void) {')+PRE
     source=source.replace('#include "nm_structs.h"', '')  # Already embedded by the rule Oracle.
     source+=function('nomount/nm_offsets.c','nm_dir_emit')
+    source+=function('nomount/nm_offsets.c','nm_inode_size')+function('nomount/nm_offsets.c','nm_refresh_inode_size')
     source+=(ROOT/'nomount/nm_directory_nodes.c').read_text()
+    source+=function('nomount/nm_file.c','nm_refresh_file_size')
     source+=function('nomount/nm_file.c','nm_open')+function('nomount/nm_file.c','nm_release')
     source+=function('nomount/nm_file.c','nm_llseek')+function('nomount/nm_native.c','nm_iterate_backing')
     directory=(ROOT/'nomount/nm_directory.c').read_text()

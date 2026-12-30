@@ -8,7 +8,7 @@
      unsigned int target_uid;
      unsigned int target_uid_end;
      unsigned int deny_start;
-@@ -129,133 +130,175 @@
+@@ -129,133 +130,157 @@
      "my_bigball my_carrier my_company my_engineering my_heytap my_manifest " \
      "my_preload my_product my_region my_reserve my_stock"
 
@@ -25,24 +25,26 @@
 +/* Two-phase DEL deduplication by target anchor (dev, ino, suffix) (TST-006 / DEV-106). */
 +#define NM_DEL_BUCKETS 256
 +
-+struct nm_del_vseen {
-+    struct nm_del_vseen *next;
-+    size_t len;
-+    char path[];
++/* GET_LIST supplies the current source; an anchor alone does not identify a module. */
++struct nm_del_active {
++    struct nm_del_active *next;
++    const char *real;
++    unsigned flags;
++    int fallback;
++    char vpath[];
  };
 
 -struct nm_mapping {
-+struct nm_del_active {
-     char *vpath;
+-    char *vpath;
 -    char *real;
 -    int dir;
-+    size_t len;
-+    dev_t anchor_dev;
-+    ino_t anchor_ino;
-+    char *suffix;
-+    size_t suffix_len;
-+    int has_target;
-+    int next_bucket;
++struct nm_del_group {
++    struct nm_del_group *next;
++    struct nm_del_active *active;
++    dev_t dev;
++    ino_t ino;
++    int visited, claimed, exact;
++    char suffix[];
  };
 
 -struct nm_catalog {
@@ -50,27 +52,15 @@
 -    int nmods, mods_cap;
 -    struct nm_mapping *maps;
 -    int nmaps, maps_cap;
-+struct nm_del_group {
-+    dev_t anchor_dev;
-+    ino_t anchor_ino;
-+    char *suffix;
-+    size_t suffix_len;
-+    int has_target;
-+    char *first_vpath;
-+    char **active_vpaths;
-+    size_t nactive, active_cap;
-+    int emitted;
-+    int next_bucket;
++struct nm_del_request {
++    struct nm_del_request *next, *pending;
++    char vpath[];
  };
 
 +struct nm_del_state {
-+    struct nm_del_vseen *vseen[NM_DEL_BUCKETS];
-+    struct nm_del_group *groups;
-+    size_t ngroups, groups_cap;
-+    int group_head[NM_DEL_BUCKETS];
-+    struct nm_del_active *active;
-+    size_t nactive, active_cap;
-+    int active_head[NM_DEL_BUCKETS];
++    struct nm_del_group *groups[NM_DEL_BUCKETS];
++    struct nm_del_request *seen[NM_DEL_BUCKETS], *first, *last;
++    size_t unclaimed;
 +    int loaded;
 +    int load_error;
 +};
@@ -181,39 +171,15 @@
 -    for (int i = 0; i < cat->nmaps; i++) {
 -        free(cat->maps[i].vpath);
 -        free(cat->maps[i].real);
-+static void nm_del_state_init(struct nm_del_state *st) {
-+    memset(st, 0, sizeof(*st));
-+    for (unsigned i = 0; i < NM_DEL_BUCKETS; i++) {
-+        st->group_head[i] = -1;
-+        st->active_head[i] = -1;
-     }
+-    }
 -    free(cat->mods);
 -    free(cat->maps);
- }
-
+-}
+-
 -static int nm_path_prefix(const char *path, size_t len, const char *prefix, size_t n) {
 -    return n <= len && (n == len || path[n] == '/') && !memcmp(path, prefix, n);
-+static void nm_del_state_free(struct nm_del_state *st) {
-+    for (unsigned i = 0; i < NM_DEL_BUCKETS; i++) {
-+        struct nm_del_vseen *entry = st->vseen[i];
-+        while (entry) {
-+            struct nm_del_vseen *next = entry->next;
-+            free(entry);
-+            entry = next;
-+        }
-+    }
-+    for (size_t i = 0; i < st->ngroups; i++) {
-+        free(st->groups[i].suffix);
-+        free(st->groups[i].first_vpath);
-+        for (size_t k = 0; k < st->groups[i].nactive; k++) free(st->groups[i].active_vpaths[k]);
-+        free(st->groups[i].active_vpaths);
-+    }
-+    free(st->groups);
-+    for (size_t i = 0; i < st->nactive; i++) {
-+        free(st->active[i].vpath);
-+        free(st->active[i].suffix);
-+    }
-+    free(st->active);
++static void nm_del_state_init(struct nm_del_state *st) {
++    memset(st, 0, sizeof(*st));
  }
 
 -static int nm_count_direct(struct nm_catalog *cat, const char *real, size_t rlen) {
@@ -223,19 +189,25 @@
 -        if (nm_path_prefix(real, rlen, m->root, strlen(m->root))) {
 -            m->count++;
 -            return 1;
--        }
-+static void nm_add_state_init(struct nm_add_state *st) {
-+    memset(st, 0, sizeof(*st));
-+    for (unsigned i = 0; i < NM_DEL_BUCKETS; i++) st->group_head[i] = -1;
-+}
-+
-+static void nm_add_state_free(struct nm_add_state *st) {
-+    for (size_t i = 0; i < st->ngroups; i++) {
-+        free(st->groups[i].suffix);
-+        free(st->groups[i].first_vpath);
++static void nm_del_state_free(struct nm_del_state *st) {
++    for (unsigned i = 0; i < NM_DEL_BUCKETS; i++) {
++        while (st->seen[i]) {
++            struct nm_del_request *r = st->seen[i];
++            st->seen[i] = r->next;
++            free(r);
+         }
++        while (st->groups[i]) {
++            struct nm_del_group *g = st->groups[i];
++            st->groups[i] = g->next;
++            while (g->active) {
++                struct nm_del_active *a = g->active;
++                g->active = a->next;
++                free(a);
++            }
++            free(g);
++        }
      }
 -    return 0;
-+    free(st->groups);
  }
 
 -static void nm_count_mapped(struct nm_catalog *cat, const char *virtual, size_t vlen,
@@ -251,6 +223,19 @@
 -            if (rlen != rl + suffix || memcmp(real, mp->real, rl) || memcmp(real + rl, virtual + vl, suffix)) continue;
 -            m->count++;
 -            break;
++static void nm_add_state_init(struct nm_add_state *st) {
++    memset(st, 0, sizeof(*st));
++    for (unsigned i = 0; i < NM_DEL_BUCKETS; i++) st->group_head[i] = -1;
++}
++
++static void nm_add_state_free(struct nm_add_state *st) {
++    for (size_t i = 0; i < st->ngroups; i++) {
++        free(st->groups[i].suffix);
++        free(st->groups[i].first_vpath);
++    }
++    free(st->groups);
++}
++
 +/* Match KPM anchor semantics: deepest existing ancestor directory of dirname(vpath) + suffix. */
 +static int nm_del_resolve_target(const char *vpath, dev_t *anchor_dev, ino_t *anchor_ino,
 +                                 const char **suffix_out, size_t *suffix_len_out) {
@@ -280,7 +265,7 @@
      }
  }
 
-@@ -336,10 +379,15 @@
+@@ -336,10 +361,15 @@
          parsed_args->data_start_idx = 3;
          for (int i = 3; i < argc; i++) {
              const char *a = argv[i];
@@ -299,7 +284,7 @@
              else if (!parsed_args->mod_path) parsed_args->mod_path = a;
          }
      }
-@@ -571,10 +619,12 @@
+@@ -571,10 +601,12 @@
  }
 
  static noinline void nm_warn_loop(const char *path) {
@@ -316,7 +301,7 @@
  }
 
  static int nm_flush_rules(struct nm_payload *p) {
-@@ -642,27 +692,299 @@
+@@ -642,27 +674,300 @@
      }
  }
 
@@ -349,6 +334,32 @@
 -    } else {
 -        const char *real = ctx->payload->cmd == NM_CMD_ADD_RULE && !(flags & NM_FLAG_WHITEOUT) ? ctx->path : NULL;
 -        rc = nm_queue_rule(ctx->payload, &global_rule, flags, NULL, nm_vpath(ctx), real);
++/* Index the snapshot and the scan with the same key. Without a usable
++ * ancestor, only the literal virtual path can match. */
++static struct nm_del_group *nm_del_group_for(struct nm_del_state *st, const char *vpath) {
++    dev_t dev = 0;
++    ino_t ino = 0;
++    const char *suffix;
++    size_t len;
++    if (nm_del_resolve_target(vpath, &dev, &ino, &suffix, &len)) {
++        suffix = vpath;
++        len = strlen(vpath);
+     }
+-    if (rc && (!ctx->error || (ctx->error == -EEXIST && rc != -EEXIST))) ctx->error = rc;
++    unsigned bucket = nm_target_bucket(dev, ino, suffix, len);
++    for (struct nm_del_group *g = st->groups[bucket]; g; g = g->next)
++        if (g->dev == dev && g->ino == ino && strlen(g->suffix) == len &&
++            !memcmp(g->suffix, suffix, len)) return g;
++    struct nm_del_group *g = calloc(1, sizeof(*g) + len + 1);
++    if (!g) return NULL;
++    g->dev = dev;
++    g->ino = ino;
++    memcpy(g->suffix, suffix, len);
++    g->next = st->groups[bucket];
++    st->groups[bucket] = g;
++    return g;
+ }
+
 +static int nm_del_load_active(struct nm_payload *payload, const struct nm_args *args,
 +                              struct nm_del_state *st) {
 +    if (st->loaded) return st->load_error;
@@ -374,64 +385,89 @@
 +            const char *v = data + pos;
 +            pos += (unsigned int)h.v_len + h.r_len;
 +            if ((h.flags & NM_FLAG_VIRTUAL_DIR) || !h.v_len || h.v_len >= PATH_MAX) continue;
-+            if (h.uid != args->target_uid || h.uid_end != args->target_uid_end ||
-+                h.deny_start != args->deny_start || h.deny_end != args->deny_end) continue;
-+            if (st->nactive >= st->active_cap) {
-+                size_t cap = st->active_cap ? st->active_cap * 2 : 32;
-+                struct nm_del_active *tmp = realloc(st->active, cap * sizeof(*tmp));
-+                if (!tmp) { rc = -ENOMEM; break; }
-+                st->active = tmp;
-+                st->active_cap = cap;
-+            }
-+            struct nm_del_active *a = &st->active[st->nactive];
-+            memset(a, 0, sizeof(*a));
-+            a->vpath = nm_strndup(v, h.v_len);
-+            if (!a->vpath) { rc = -ENOMEM; break; }
-+            a->len = h.v_len;
-+            const char *suf = NULL;
-+            size_t suf_len = 0;
-+            if (!nm_del_resolve_target(a->vpath, &a->anchor_dev, &a->anchor_ino, &suf, &suf_len)) {
-+                a->suffix = nm_strndup(suf, suf_len);
-+                if (!a->suffix) { free(a->vpath); rc = -ENOMEM; break; }
-+                a->suffix_len = suf_len;
-+                a->has_target = 1;
-+                unsigned bucket = nm_target_bucket(a->anchor_dev, a->anchor_ino, a->suffix, a->suffix_len);
-+                a->next_bucket = st->active_head[bucket];
-+                st->active_head[bucket] = (int)st->nactive;
-+            } else {
-+                a->next_bucket = -1;
-+            }
-+            st->nactive++;
++            if (h.uid != args->target_uid || h.deny_start != args->deny_start ||
++                h.deny_end != args->deny_end) continue;
++            /* Some drivers list an unrestricted 0..UINT_MAX as 0..0. Use that
++             * spelling only to locate the owner, never to rewrite the DEL key. */
++            int fallback = h.uid_end != args->target_uid_end;
++            if (fallback && (h.uid || h.uid_end || h.deny_start || h.deny_end ||
++                             args->target_uid_end != ~0U)) continue;
++            if (memchr(v, 0, (size_t)h.v_len + h.r_len)) { rc = -EIO; break; }
++            struct nm_del_active *a = malloc(sizeof(*a) + h.v_len + h.r_len + 2);
++            if (!a) { rc = -ENOMEM; break; }
++            memcpy(a->vpath, v, h.v_len);
++            a->vpath[h.v_len] = '\0';
++            char *real = a->vpath + h.v_len + 1;
++            memcpy(real, v + h.v_len, h.r_len);
++            real[h.r_len] = '\0';
++            a->real = real;
++            a->flags = h.flags;
++            struct nm_del_group *g = nm_del_group_for(st, a->vpath);
++            if (!g) { free(a); rc = -ENOMEM; break; }
++            a->fallback = fallback;
++            if (!fallback) g->exact = 1;
++            a->next = g->active;
++            g->active = a;
 +        }
 +        if (rc || payload->arg1 == ~0U) break;
 +        list_size = nm_next_list_size(payload, list_size);
-     }
--    if (rc && (!ctx->error || (ctx->error == -EEXIST && rc != -EEXIST))) ctx->error = rc;
++    }
 +    payload->cmd = saved_cmd;
 +    payload->arg1 = 0;
 +    payload->data_size = 0;
 +    st->loaded = 1;
 +    st->load_error = rc;
 +    return rc;
- }
-
-+static int nm_del_group_add_active(struct nm_del_group *g, const char *vpath, size_t len) {
-+    for (size_t i = 0; i < g->nactive; i++)
-+        if (strlen(g->active_vpaths[i]) == len && !memcmp(g->active_vpaths[i], vpath, len)) return 0;
-+    if (g->nactive >= g->active_cap) {
-+        size_t cap = g->active_cap ? g->active_cap * 2 : 4;
-+        char **tmp = realloc(g->active_vpaths, cap * sizeof(*tmp));
-+        if (!tmp) return -ENOMEM;
-+        g->active_vpaths = tmp;
-+        g->active_cap = cap;
-+    }
-+    char *copy = nm_strndup(vpath, len);
-+    if (!copy) return -ENOMEM;
-+    g->active_vpaths[g->nactive++] = copy;
++}
++
++/* Deduplicate only selected DELs. An earlier module visiting the same
++ * target must not consume the current owner's chance to withdraw it. */
++static int nm_del_enqueue(struct nm_del_state *st, const char *vpath) {
++    size_t len = strlen(vpath);
++    unsigned bucket = nm_hash_bytes(2166136261U, vpath, len) % NM_DEL_BUCKETS;
++    for (struct nm_del_request *r = st->seen[bucket]; r; r = r->next)
++        if (!strcmp(r->vpath, vpath)) return 0;
++    struct nm_del_request *r = malloc(sizeof(*r) + len + 1);
++    if (!r) return -ENOMEM;
++    memcpy(r->vpath, vpath, len + 1);
++    r->next = st->seen[bucket];
++    st->seen[bucket] = r;
++    r->pending = NULL;
++    if (st->last) st->last->pending = r;
++    else st->first = r;
++    st->last = r;
 +    return 0;
 +}
 +
-+static int nm_del_record(struct nm_walk *ctx, const char *raw_vpath) {
++static int nm_del_belongs(const struct nm_walk *ctx, unsigned flags, const char *vpath,
++                          const struct nm_del_active *a) {
++    /* Whiteouts carry no source. Never infer their ownership through an alias. */
++    if ((flags | a->flags) & NM_FLAG_WHITEOUT)
++        return (flags & a->flags & NM_FLAG_WHITEOUT) && !strcmp(a->vpath, vpath);
++    size_t n = ctx->root_len;
++    if (!n || a->real[0] != '/') return 0;
++    if (n > 1 && !strncmp(a->real, ctx->path, n) && a->real[n] == '/') return 1;
++
++    /* A directory link can put the actual source outside the module root.
++     * Require the scanned spelling AND source to agree; keep the last link
++     * itself for ordinary files, just as KPM does. */
++    if (strcmp(a->vpath, vpath)) return 0;
++    char resolved[PATH_MAX];
++    if (flags & NM_FLAG_OPAQUE)
++        return realpath(ctx->path, resolved) && !strcmp(resolved, a->real);
++    const char *leaf = strrchr(ctx->path, '/');
++    const char *actual = strrchr(a->real, '/');
++    if (!leaf || leaf == ctx->path || strcmp(leaf, actual)) return 0;
++    char parent[PATH_MAX];
++    size_t len = (size_t)(leaf - ctx->path);
++    memcpy(parent, ctx->path, len);
++    parent[len] = '\0';
++    if (!realpath(parent, resolved)) return 0;
++    len = (size_t)(actual - a->real);
++    return strlen(resolved) == len && !memcmp(resolved, a->real, len);
++}
++
++static int nm_del_record(struct nm_walk *ctx, const char *raw_vpath, unsigned flags) {
 +    struct nm_del_state *st = ctx->del_state;
 +    int rc = nm_del_load_active(ctx->payload, ctx->args, st);
 +    if (rc) return rc;
@@ -450,90 +486,40 @@
 +    if (!len || vpath[0] != '/') return nm_invalid_path(vpath, -EINVAL);
 +    if (sizeof(struct nm_del_hdr) + len > nm_buffer_capacity(ctx->payload)) return -E2BIG;
 +
-+    unsigned vbucket = nm_hash_bytes(2166136261U, vpath, len) % NM_DEL_BUCKETS;
-+    for (struct nm_del_vseen *e = st->vseen[vbucket]; e; e = e->next)
-+        if (e->len == len && !memcmp(e->path, vpath, len)) return 0;
-+    struct nm_del_vseen *vseen = malloc(sizeof(*vseen) + len);
-+    if (!vseen) return -ENOMEM;
-+    vseen->len = len;
-+    memcpy(vseen->path, vpath, len);
-+    vseen->next = st->vseen[vbucket];
-+    st->vseen[vbucket] = vseen;
-+
-+    dev_t dev = 0;
-+    ino_t ino = 0;
-+    const char *suf = NULL;
-+    size_t suf_len = 0;
-+    int has_target = !nm_del_resolve_target(vpath, &dev, &ino, &suf, &suf_len);
-+    unsigned tbucket = 0;
-+    if (has_target) {
-+        tbucket = nm_target_bucket(dev, ino, suf, suf_len);
-+        for (int idx = st->group_head[tbucket]; idx >= 0; idx = st->groups[idx].next_bucket) {
-+            struct nm_del_group *g = &st->groups[idx];
-+            if (g->has_target && g->anchor_dev == dev && g->anchor_ino == ino &&
-+                g->suffix_len == suf_len && !memcmp(g->suffix, suf, suf_len)) return 0;
++    struct nm_del_group *g = nm_del_group_for(st, vpath);
++    if (!g) return -ENOMEM;
++    if (!g->active) {
++        /* Truly absent: keep DEV-106's single DEL and propagate ENOENT. */
++        if (g->visited) return 0;
++        g->visited = 1;
++        return nm_del_enqueue(st, vpath);
++    }
++    if (!g->visited) {
++        g->visited = 1;
++        st->unclaimed++;
++    }
++    for (struct nm_del_active *a = g->active; a; a = a->next) {
++        /* Exact scope wins across the entire group, regardless of LIST order. */
++        if (g->exact && a->fallback) continue;
++        if (!nm_del_belongs(ctx, flags, vpath, a)) continue;
++        rc = nm_del_enqueue(st, a->vpath);
++        if (rc) return rc;
++        if (!g->claimed) {
++            g->claimed = 1;
++            st->unclaimed--;
 +        }
 +    }
-+
-+    if (st->ngroups >= st->groups_cap) {
-+        size_t cap = st->groups_cap ? st->groups_cap * 2 : 32;
-+        struct nm_del_group *tmp = realloc(st->groups, cap * sizeof(*tmp));
-+        if (!tmp) return -ENOMEM;
-+        st->groups = tmp;
-+        st->groups_cap = cap;
-+    }
-+    struct nm_del_group *g = &st->groups[st->ngroups];
-+    memset(g, 0, sizeof(*g));
-+    g->first_vpath = nm_strndup(vpath, len);
-+    if (!g->first_vpath) return -ENOMEM;
-+    g->next_bucket = -1;
-+    if (has_target) {
-+        g->suffix = nm_strndup(suf, suf_len);
-+        if (!g->suffix) { free(g->first_vpath); return -ENOMEM; }
-+        g->anchor_dev = dev;
-+        g->anchor_ino = ino;
-+        g->suffix_len = suf_len;
-+        g->has_target = 1;
-+        g->next_bucket = st->group_head[tbucket];
-+        st->group_head[tbucket] = (int)st->ngroups;
-+        for (int idx = st->active_head[tbucket]; idx >= 0; idx = st->active[idx].next_bucket) {
-+            const struct nm_del_active *a = &st->active[idx];
-+            if (a->has_target && a->anchor_dev == dev && a->anchor_ino == ino &&
-+                a->suffix_len == suf_len && !memcmp(a->suffix, suf, suf_len)) {
-+                rc = nm_del_group_add_active(g, a->vpath, a->len);
-+                if (rc) break;
-+            }
-+        }
-+    } else {
-+        for (size_t i = 0; i < st->nactive; i++) {
-+            const struct nm_del_active *a = &st->active[i];
-+            if (a->len == len && !memcmp(a->vpath, vpath, len)) {
-+                rc = nm_del_group_add_active(g, a->vpath, a->len);
-+                if (rc) break;
-+            }
-+        }
-+    }
-+    st->ngroups++;
-+    return rc;
++    return 0;
 +}
 +
 +static int nm_del_flush_groups(struct nm_walk *ctx) {
 +    struct nm_del_state *st = ctx->del_state;
 +    int rc = 0;
-+    for (size_t i = 0; i < st->ngroups; i++) {
-+        struct nm_del_group *g = &st->groups[i];
-+        if (g->emitted) continue;
-+        g->emitted = 1;
-+        if (g->nactive) {
-+            for (size_t k = 0; k < g->nactive; k++) {
-+                int qrc = nm_queue_rule(ctx->payload, ctx->args, 0, NULL, g->active_vpaths[k], NULL);
-+                if (qrc && !rc) rc = qrc;
-+            }
-+        } else {
-+            int qrc = nm_queue_rule(ctx->payload, ctx->args, 0, NULL, g->first_vpath, NULL);
-+            if (qrc && !rc) rc = qrc;
-+        }
++    for (struct nm_del_request *r = st->first; r; r = r->pending) {
++        int qrc = nm_queue_rule(ctx->payload, ctx->args, 0, NULL, r->vpath, NULL);
++        if (qrc && !rc) rc = qrc;
 +    }
++    st->first = st->last = NULL;
 +    int tail = nm_flush_rules(ctx->payload);
 +    return rc ? rc : tail;
 +}
@@ -605,7 +591,7 @@
 +}
 +
 +static int nm_queue_module_rule(struct nm_walk *ctx, unsigned flags, const char *vpath) {
-+    if (ctx->payload->cmd == NM_CMD_DEL_RULE) return nm_del_record(ctx, vpath);
++    if (ctx->payload->cmd == NM_CMD_DEL_RULE) return nm_del_record(ctx, vpath, flags);
 +    const char *real = !(flags & NM_FLAG_WHITEOUT) ? ctx->path : NULL;
 +    const char *cwd = ctx->args->mod_targets || ctx->root_len == 1 ? "/" : NULL;
 +    const char *emit_vpath = vpath;
@@ -629,7 +615,7 @@
  static DIR *nm_open_dir(int parent, const char *name) {
      int fd = openat(parent, name, O_RDONLY | O_DIRECTORY);
      if (fd < 0) return NULL;
-@@ -671,6 +993,19 @@
+@@ -671,6 +976,19 @@
      return d;
  }
 
@@ -649,7 +635,7 @@
  /* --- module list helpers --- */
 
  static noinline int nm_mod_in_list(const char *mod_id, const char *list) {
-@@ -727,15 +1062,13 @@
+@@ -727,15 +1045,13 @@
 
  static int nm_dir_exists(const char *path) {
      struct stat st;
@@ -668,7 +654,7 @@
      if (n >= PATH_MAX) return -ENAMETOOLONG;
      memcpy(part, p, n);
      part[n] = '\0';
-@@ -747,127 +1080,90 @@
+@@ -747,127 +1063,90 @@
      char path[PATH_MAX];
      int rc = nm_path_join(path, sizeof(path), mod_path, part_name);
      if (rc) return rc;
@@ -845,7 +831,7 @@
          return 0;
      }
      DIR *d = nm_open_dir(parent_fd, name);
-@@ -875,194 +1171,171 @@
+@@ -875,194 +1154,173 @@
      if (fstat(dirfd(d), &st)) { rc = -errno; goto done; }
      struct nm_ancestor here = { parent, st.st_dev, st.st_ino };
      for (const struct nm_ancestor *a = parent; a; a = a->parent)
@@ -952,31 +938,14 @@
 -static int nm_module_skip_reason(const char *mod_path, const char *mod_name)
 -{
 -    char path[PATH_MAX];
-+static int nm_module_order(const struct dirent **a, const struct dirent **b) {
-+    return strcmp((*a)->d_name, (*b)->d_name);
-+}
-
+-
 -    if (!strcmp(mod_name, "nomount")) return 1;
 -    if (nm_path_join(path, sizeof(path), mod_path, "disable") == 0 && access(path, F_OK) == 0) return 2;
 -    if (nm_path_join(path, sizeof(path), mod_path, "remove") == 0 && access(path, F_OK) == 0) return 3;
 -    if (nm_path_join(path, sizeof(path), mod_path, "skip_mount") == 0 && access(path, F_OK) == 0) return 4;
 -    return 0;
-+/* Match metamount's regular-file checks, including links to regular files. */
-+static int nm_module_eligible(const char *path) {
-+    static const char *const markers[] = { "disable", "remove", "skip_mount" };
-+    int rc = nm_dir_exists(path);
-+    if (rc == -ELOOP) { nm_warn_loop(path); return 0; }
-+    if (rc <= 0) return rc;
-+    for (unsigned i = 0; i < sizeof(markers) / sizeof(*markers); i++) {
-+        char marker[PATH_MAX];
-+        struct stat st;
-+        rc = nm_path_join(marker, sizeof(marker), path, markers[i]);
-+        if (rc) return rc;
-+        if (!stat(marker, &st)) {
-+            if (S_ISREG(st.st_mode)) return 0;
-+        } else if (errno != ENOENT && errno != ENOTDIR) return -errno;
-+    }
-+    return 1;
++static int nm_module_order(const struct dirent **a, const struct dirent **b) {
++    return strcmp((*a)->d_name, (*b)->d_name);
  }
 
 -static int nm_load_one_module(struct nm_payload *payload, const char *mod_path, const char *targets, int is_load)
@@ -1007,6 +976,27 @@
 -        }
 -    } else if (!rc) rc = -ENOTDIR;
 -    return rc;
++/* Match metamount's regular-file checks, including links to regular files. */
++static int nm_module_eligible(const char *path) {
++    static const char *const markers[] = { "disable", "remove", "skip_mount" };
++    int rc = nm_dir_exists(path);
++    if (rc == -ELOOP) { nm_warn_loop(path); return 0; }
++    if (rc <= 0) return rc;
++    for (unsigned i = 0; i < sizeof(markers) / sizeof(*markers); i++) {
++        char marker[PATH_MAX];
++        struct stat st;
++        rc = nm_path_join(marker, sizeof(marker), path, markers[i]);
++        if (rc) return rc;
++        if (!stat(marker, &st)) {
++            if (S_ISREG(st.st_mode)) return 0;
++        } else if (errno != ENOENT && errno != ENOTDIR) return -errno;
++    }
++    return 1;
+ }
+
+-static int cmd_module_load_or_unload(struct nm_workspace *ws, struct nm_args *args, int is_load) {
+-    const char *targets = args->mod_targets ? args->mod_targets : NM_DEFAULT_TARGETS;
+-    int rc = 0;
 +static void nm_module_log(const char *label, const char *name, int rc) {
 +    char buffer[PATH_MAX];
 +    struct nm_output out = { buffer, 0, STDERR_FILENO };
@@ -1018,12 +1008,8 @@
 +    }
 +    list_print_literal(&out, "\n");
 +    list_flush(&out);
- }
++}
 
--static int cmd_module_load_or_unload(struct nm_workspace *ws, struct nm_args *args, int is_load) {
--    const char *targets = args->mod_targets ? args->mod_targets : NM_DEFAULT_TARGETS;
--    int rc = 0;
--
 -    if (args->mod_all) {
 -        static const char *modules_dir = "/data/adb/modules";
 -        DIR *d = opendir(modules_dir);
@@ -1164,6 +1150,8 @@
 +        ctx.payload->arg1 = ctx.payload->data_size = 0;
 +        rc = args->mod_all ? nm_apply_all(&ctx) : nm_apply_module(&ctx, args->mod_path);
      }
++    /* A later selected module can own a group skipped earlier in --all. */
++    if (!rc && del_state.unclaimed) rc = -ENOENT;
 +    nm_add_state_free(&add_state);
 +    nm_del_state_free(&del_state);
 +    if (rc) nm_error(is_load ? "module load" : "module unload", rc);
@@ -1173,7 +1161,7 @@
      return rc != 0;
  }
 
-@@ -1073,14 +1346,10 @@
+@@ -1073,14 +1331,10 @@
      DIR *d = opendir(modules_dir);
      if (!d) return nm_error("module list", -errno);
      struct nm_output out = { ws->cwd, 0, STDOUT_FILENO };
@@ -1191,7 +1179,7 @@
          errno = 0;
          struct dirent *e = readdir(d);
          if (!e) { if (errno) rc = -errno; break; }
-@@ -1088,9 +1357,11 @@
+@@ -1088,9 +1342,11 @@
          if (mod_id[0] == '.' || !strcmp(mod_id, "nomount")) continue;
          if (args->mod_only && !nm_mod_in_list(mod_id, args->mod_only)) continue;
          char mod_path[PATH_MAX], prop_path[PATH_MAX], name[256];
@@ -1205,7 +1193,7 @@
          if (!rc) continue;
          if ((rc = nm_path_join(prop_path, sizeof(prop_path), mod_path, "module.prop"))) break;
          rc = nm_read_module_name(prop_path, name, sizeof(name));
-@@ -1104,65 +1375,60 @@
+@@ -1104,65 +1360,60 @@
          if ((rc = nm_path_join(prop_path, sizeof(prop_path), mod_path, "skip_mount"))) break;
          int skip = access(prop_path, F_OK) == 0;
          if (!skip && errno != ENOENT && errno != ENOTDIR) { rc = -errno; break; }

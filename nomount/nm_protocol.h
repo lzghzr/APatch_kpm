@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Wire layout from maxsteeel/nomount kernel/src/nomount.h,
  * v22 bf1847f98fed382369c43bfd652cd93774b9b8e3; v23 ab93ee32a589ccb021257b3c1f280e058520d844;
- * v24 multipage descriptor 950d2ca6193d26fcd460e39397c31758e04d06ae, checked 2026-12-21. */
+ * v24 multipage descriptor 950d2ca6193d26fcd460e39397c31758e04d06ae,
+ * unchanged at 76dd549067e6b17eab588fd16cb88984cbe1f517, checked 2026-12-28. */
 #ifndef __NM_PROTOCOL_H
 #define __NM_PROTOCOL_H
 
@@ -10,7 +11,7 @@
 #ifdef MYKPM_VERSION
 #define NM_KPM_VERSION MYKPM_VERSION
 #else
-#define NM_KPM_VERSION "2.4.0-20261221"
+#define NM_KPM_VERSION "2.4.1-20261228"
 #endif
 #endif
 #define NM_CONTROL_VERSION "24 (KPM " NM_KPM_VERSION ")"

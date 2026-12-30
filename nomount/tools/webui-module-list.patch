@@ -1,12 +1,11 @@
 --- a/index.js
 +++ b/index.js
-@@ -917,21 +917,52 @@
+@@ -917,21 +917,59 @@
      if (errno) throw new Error(stderr || 'Failed to read modules');
 
      const data = JSON.parse(stdout);
 -    const modules = [];
 +    const rules = data.rules || [];
-+    for (const rule of rules) if (typeof rule.real === 'string') rule.real = rule.real.replace(/\/+/g, '/');
 +    const candidates = [];
 +    const roots = new Map();
 +    const links = new Map();
@@ -35,7 +34,8 @@
 +        }
      }
 
-+    for (const { virtual, real } of rules) {
++    for (const { virtual, real: source } of rules) {
++        const real = typeof source === 'string' ? source.replace(/\/+/g, '/') : source;
 +        const owners = new Set();
 +        for (let path = real; path; path = path.slice(0, path.lastIndexOf('/'))) {
 +            for (const mod of roots.get(path) || []) owners.add(mod);
@@ -45,6 +45,13 @@
 +            for (const link of links.get(path) || []) {
 +                if ((link.dir || !suffix) && real === (suffix ? link.real.replace(/\/$/, '') + suffix : link.real)) owners.add(link.mod);
 +            }
++        }
++        // d_path can report a path relative to the data mount. Only count a
++        // known standard module, and never override a literal root or link.
++        const short = !owners.size && /^\/adb\/modules\/([^/]+)\/[^/]/.exec(real);
++        if (short && !/\/\.\.?(?:\/|$)/.test(real)) {
++            for (const mod of roots.get(MOD_DIR + '/' + short[1]) || [])
++                if (mod.modId === short[1]) owners.add(mod);
 +        }
 +        for (const mod of owners) mod.fileCount++;
 +    }
@@ -60,7 +67,16 @@
      for (const mod of modules) {
          const { fileCount, disable, skipMount } = mod;
          mod.statusKey = fileCount > 0
-@@ -998,6 +1029,7 @@
+@@ -942,7 +980,7 @@
+ }
+
+ function buildModuleCard({ modId, realName, disable, skipMount, fileCount, statusKey, external }) {
+-    const isLoaded = fileCount > 0;
++    const isLoaded = fileCount > 0 && !(external && externalSnapshots.get(modId)?.restoring);
+     const syringeIcon = el('md-icon', { dataset: { icon: 'syringe' } });
+     syringeIcon.innerHTML = SYRINGE_SVG;
+     const filesChip = el('span', { class: 'files-chip md-chip', style: { display: fileCount > 0 ? '' : 'none' } },
+@@ -998,6 +1036,7 @@
          for (const mod of moduleInfo) frag.appendChild(buildModuleCard(mod));
          listContainer.replaceChildren(frag);
      } catch (e) {
@@ -68,7 +84,7 @@
          renderTextState(listContainer, 'error-message', `Error: ${e.message}`);
          viewLoadState['view-modules'] = false;
      }
-@@ -1005,7 +1037,6 @@
+@@ -1005,7 +1044,6 @@
 
  let initialModulesPromise;
  const readInitialModules = () => initialModulesPromise ||= readModules().catch(e => { initialModulesPromise = null; throw e; });
@@ -76,3 +92,57 @@
 
  function ruleUidArgs(r) {
      const a = [];
+@@ -1047,20 +1085,27 @@
+ async function unloadExternalModule(modId) {
+     const rules = await getExternalRules(modId);
+     if (!rules.length) throw new Error('No active rules found for this module');
+-    externalSnapshots.set(modId, rules);
++    // Journal successful removals only. A retry sees just the remaining live rules.
++    const snapshot = externalSnapshots.get(modId) || { pending: new Map(), restoring: false };
+     for (const r of rules) {
+-        const { errno, stderr } = await exec(ruleDelCmd(r));
++        const key = ruleDelCmd(r); // virtual path plus full UID scope
++        const { errno, stderr } = await exec(key);
+         if (errno) throw new Error(stderr || `Failed to remove rule: ${r.virtual}`);
++        snapshot.pending.set(key, r);
++        externalSnapshots.set(modId, snapshot);
+     }
+ }
+
+ async function loadExternalModule(modId) {
+-    const rules = externalSnapshots.get(modId);
+-    if (!rules || !rules.length) throw new Error('No saved rules for this module (reload lost the snapshot)');
+-    for (const r of rules) {
++    const snapshot = externalSnapshots.get(modId);
++    if (!snapshot) throw new Error('No saved rules for this module (reload lost the snapshot)');
++    snapshot.restoring = true;
++    for (const [key, r] of snapshot.pending) {
+         const { errno, stderr } = await exec(ruleAddCmd(r));
+         if (errno) throw new Error(stderr || `Failed to add rule: ${r.virtual}`);
++        snapshot.pending.delete(key);
+     }
++    externalSnapshots.delete(modId);
+ }
+
+ async function loadModule(modId) {
+@@ -2120,7 +2165,7 @@
+         const mod = (await readModules([modId])).find(m => m.modId === modId);
+         const newFileCount = mod?.fileCount ?? 0;
+         const statusKey = mod?.statusKey ?? 'status_inactive';
+-        const nowLoaded = newFileCount > 0;
++        const nowLoaded = newFileCount > 0 && !(mod?.external && externalSnapshots.get(modId)?.restoring);
+
+         const cached = moduleInfoCache.find(m => m.modId === modId);
+         if (cached) { cached.fileCount = newFileCount; cached.statusKey = statusKey; }
+@@ -2201,6 +2246,11 @@
+             catch (err) {
+                 showToast(`Error: ${err.message}`);
+                 btnSpan.textContent = originalText;
++                if (isExternal) {
++                    // Reflect partial progress without changing a failed restore into an unload.
++                    try { await updateModuleCardDOM(card, modId); }
++                    catch (refreshError) { showToast(`Error: ${refreshError.message}`); }
++                }
+             }
+             finally {
+                 hotBtn.disabled = false;

@@ -233,39 +233,60 @@ static u64 nm_inode_number(const void* inode) { return *(const u64*)((uintptr_t)
 static u32 nm_inode_nlink(const void* inode) { return *(const u32*)((uintptr_t)inode + struct_offset.inode_nlink); }
 
 static int64_t nm_inode_size(const void* inode) {
-  return *(const int64_t*)((uintptr_t)inode + struct_offset.inode_size);
+  return __atomic_load_n((const int64_t*)((uintptr_t)inode + struct_offset.inode_size), __ATOMIC_RELAXED);
+}
+
+// ARM64：已验证 i_size 为 8 字节对齐。只同步这个字段，不覆盖并发更新的时间戳。
+static void nm_refresh_inode_size(void* destination, const void* source) {
+  int64_t* target = (int64_t*)((uintptr_t)destination + struct_offset.inode_size);
+  int64_t observed = __atomic_load_n(target, __ATOMIC_ACQUIRE);
+  // 先读视图再取源样本。另一 FD 已更新视图时丢弃旧样本；即使 CAS 成功，
+  // 也复查一次源长度（并发截断可能刚好回到原值）。持续变化时不循环等待稳定。
+  for (unsigned int pass = 0; pass < 2; pass++) {
+    int64_t size = nm_inode_size(source);
+    if (size == observed)
+      return;
+    if (__atomic_compare_exchange_n(target, &observed, size, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      observed = size;
+  }
 }
 
 static void nm_copy_inode_size_times(void* destination, const void* source) {
   void* target = (void*)((uintptr_t)destination + struct_offset.inode_size);
   const void* original = (const void*)((uintptr_t)source + struct_offset.inode_size);
+  // setattr 也会写已发布的 inode；避免整块复制跨过并发刷新的 i_size。
+  __atomic_store_n((int64_t*)target, nm_inode_size(source), __ATOMIC_RELEASE);
   if (struct_offset.inode_times_layout == NM_SPLIT_TIMES) {
     struct nm_inode_split_size_times* to = target;
     const struct nm_inode_split_size_times* from = original;
-    to->i_size = from->i_size;
     for (unsigned int i = 0; i < 3; i++) {
       to->seconds[i] = from->seconds[i];
       to->nanoseconds[i] = from->nanoseconds[i];
     }
   } else {
-    *(struct nm_inode_size_times*)target = *(const struct nm_inode_size_times*)original;
+    struct nm_inode_size_times* to = target;
+    const struct nm_inode_size_times* from = original;
+    to->i_atime = from->i_atime;
+    to->i_mtime = from->i_mtime;
+    to->i_ctime = from->i_ctime;
   }
 }
 
 static bool nm_inode_size_times_equal(const void* first, const void* second) {
+  if (nm_inode_size(first) != nm_inode_size(second))
+    return false;
   const void* a = (const void*)((uintptr_t)first + struct_offset.inode_size);
   const void* b = (const void*)((uintptr_t)second + struct_offset.inode_size);
   if (struct_offset.inode_times_layout == NM_SPLIT_TIMES) {
     const struct nm_inode_split_size_times* x = a;
     const struct nm_inode_split_size_times* y = b;
-    if (x->i_size != y->i_size)
-      return false;
     for (unsigned int i = 0; i < 3; i++)
       if (x->seconds[i] != y->seconds[i] || x->nanoseconds[i] != y->nanoseconds[i])
         return false;
     return true;
   }
-  return !memcmp(a, b, sizeof(struct nm_inode_size_times));
+  const unsigned int start = offsetof(struct nm_inode_size_times, i_atime);
+  return !memcmp((const char*)a + start, (const char*)b + start, sizeof(struct nm_inode_size_times) - start);
 }
 
 static const void* nm_dentry_ops(const void* dentry) {

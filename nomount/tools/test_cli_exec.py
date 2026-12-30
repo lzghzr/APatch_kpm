@@ -320,8 +320,10 @@ int main(int argc, char **argv) {
     snprintf(v_sub_a, sizeof(v_sub_a), "%s/newsub/extra.0", alias_a);
     snprintf(v_sub_b, sizeof(v_sub_b), "%s/newsub/extra.0", alias_b);
 
-    struct nm_workspace *ws = calloc(1, sizeof(*ws));
+    struct nm_workspace *ws = NULL;
+    assert(posix_memalign((void **)&ws, _Alignof(struct nm_workspace), sizeof(*ws)) == 0);
     assert(ws);
+    memset(ws, 0, sizeof(*ws));
     ws->payload_size = sizeof(ws->payload);
     struct nm_args args;
     memset(&args, 0, sizeof(args));
@@ -334,11 +336,12 @@ int main(int argc, char **argv) {
     mock_add_rule(alias_a, "", NM_FLAG_VIRTUAL_DIR); /* 自动父目录应被忽略 */
     nm_del_state_init(&st);
     ws->payload.cmd = NM_CMD_DEL_RULE;
-    struct nm_walk ctx = { .payload = &ws->payload, .args = &args, .del_state = &st };
-    assert(nm_del_record(&ctx, v_a) == 0);
-    assert(nm_del_record(&ctx, v_b) == 0);
-    assert(nm_del_record(&ctx, v_sub_a) == 0);
-    assert(nm_del_record(&ctx, v_sub_b) == 0);
+    struct nm_walk ctx = { .payload = &ws->payload, .args = &args, .del_state = &st,
+                           .path = "/mod/a", .root_len = sizeof("/mod/a") - 1 };
+    assert(nm_del_record(&ctx, v_a, 0) == 0);
+    assert(nm_del_record(&ctx, v_b, 0) == 0);
+    assert(nm_del_record(&ctx, v_sub_a, 0) == 0);
+    assert(nm_del_record(&ctx, v_sub_b, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == 0);
     assert(g_list_calls == 1);
     assert(g_del_calls == 2);
@@ -351,8 +354,8 @@ int main(int argc, char **argv) {
     mock_add_rule(v_a, "/mod/a/cert.0", 0);
     nm_del_state_init(&st);
     ctx.del_state = &st;
-    assert(nm_del_record(&ctx, v_b) == 0);
-    assert(nm_del_record(&ctx, v_a) == 0);
+    assert(nm_del_record(&ctx, v_b, 0) == 0);
+    assert(nm_del_record(&ctx, v_a, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == 0);
     assert(g_del_calls == 1);
     assert(!strcmp(g_del_paths[0], v_a));
@@ -362,8 +365,8 @@ int main(int argc, char **argv) {
     mock_reset();
     nm_del_state_init(&st);
     ctx.del_state = &st;
-    assert(nm_del_record(&ctx, v_a) == 0);
-    assert(nm_del_record(&ctx, v_b) == 0);
+    assert(nm_del_record(&ctx, v_a, 0) == 0);
+    assert(nm_del_record(&ctx, v_b, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == -ENOENT);
     assert(g_del_calls == 1);
     assert(!strcmp(g_del_paths[0], v_a));
@@ -376,8 +379,8 @@ int main(int argc, char **argv) {
     g_fail_del_errno = -EIO;
     nm_del_state_init(&st);
     ctx.del_state = &st;
-    assert(nm_del_record(&ctx, v_a) == 0);
-    assert(nm_del_record(&ctx, v_b) == 0);
+    assert(nm_del_record(&ctx, v_a, 0) == 0);
+    assert(nm_del_record(&ctx, v_b, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == -EIO);
     assert(g_del_calls == 1);
     nm_del_state_free(&st);
@@ -387,14 +390,16 @@ int main(int argc, char **argv) {
     mock_add_rule(v_a, "/mod/a/cert.0", 0);
     nm_del_state_init(&st);
     ctx.del_state = &st;
-    /* 模块 1 仅含 alias_b */
-    assert(nm_del_record(&ctx, v_b) == 0);
+    /* 模块 /mod/a 仅含 alias_b；活动记录复用了另一模块的 alias_a 拼写 */
+    assert(nm_del_record(&ctx, v_b, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == 0);
     assert(g_del_calls == 1);
-    /* 模块 2 含 alias_a，共享同一 del_state 不重复删除 */
-    assert(nm_del_record(&ctx, v_a) == 0);
+    /* 模块 /mod/b 含 alias_a，共享同一 del_state 不重复删除 */
+    strcpy(ctx.path, "/mod/b");
+    assert(nm_del_record(&ctx, v_a, 0) == 0);
     assert(nm_del_flush_groups(&ctx) == 0);
     assert(g_del_calls == 1);
+    assert(st.unclaimed == 0);
     nm_del_state_free(&st);
 
     /* 场景 F：真实文件树经 cmd_module_load_or_unload(--all) 验证模块扫描与卸载 */
@@ -483,7 +488,8 @@ int main(int argc, char **argv) {
             )
             work = dp / 'work'
             work.mkdir()
-            res = subprocess.run([str(binary), str(work)], text=True, capture_output=True)
+            res = subprocess.run([str(binary), str(work.resolve())], text=True, capture_output=True,
+                                 env=dict(os.environ, UBSAN_OPTIONS='halt_on_error=1'))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn('PASS: TST-006', res.stdout)
 

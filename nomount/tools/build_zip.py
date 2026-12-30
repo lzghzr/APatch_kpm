@@ -97,6 +97,8 @@ def replace_webui(body, before, after):
 
 
 def adapt_webui_home(html, css):
+    label = 'aria-label="Use expressive palette"'
+    html = replace_webui(html, label, 'data-i18n="expressive_palette" data-i18n-attr="aria-label" ' + label)
     badge = '<span id="nm-mode-badge" class="mode-badge"></span>'
     html = replace_webui(html, badge, badge + '\n                            '
                          '<span id="nm-driver-type" class="mode-badge"></span>')
@@ -169,6 +171,7 @@ def adapt_webui_locale(locale, language):
         language, locale.get('unknown_value', 'Unknown'))
     if language == 'zh':
         locale['mode_builtin'] = '内建'
+        locale.update(expressive_palette='鲜艳配色', expressive_palette_desc='关闭后使用更柔和的中性色调。')
         locale.update(dump_rules='开机转储规则', dump_rules_desc='开机时将规则写入 logcat，仅用于排查。',
                       dump_now='立即转储规则', dump_done='规则转储完成', dump_failed='规则转储失败')
     return locale

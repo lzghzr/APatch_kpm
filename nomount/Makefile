@@ -1,4 +1,4 @@
-MYKPM_VERSION := 2.4.0-20261221
+MYKPM_VERSION := 2.4.1-20261228
 KP_DIR ?= ../KernelPatch
 
 include ../kpm_toolchain.mk

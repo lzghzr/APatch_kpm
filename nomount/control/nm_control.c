@@ -54,6 +54,10 @@ static int nm_control_rules(struct nm_payload* payload, bool add, size_t buffer_
       offset += header + names;
       continue;
     }
+    // v2.4.1：无排除项的完整范围就是默认规则。只规范化线协议入口，
+    // ADD、DEL 共用同一个键，GET_LIST 直接返回存储值。
+    if (!rule_header.uid && rule_header.uid_end == (u32)-1 && !rule_header.deny_start && !rule_header.deny_end)
+      rule_header.uid_end = 0;
     if (add) {
       // backing解析可进入VFS回调，必须在管理锁外完成。
       struct nomount_rule* rule =

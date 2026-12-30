@@ -2,12 +2,12 @@
   "packages": [
     {
       "kind": "companion-zip",
-      "version": "2.4.0-20261221",
+      "version": "2.4.1-20261228",
       "status": "device-tested",
-      "instance_id": "nomount-zip-2.4.0-20261221+g7a0c7ca4feb4.zig0.17.1#1",
-      "zip_entries": 34,
+      "instance_id": "nomount-zip-2.4.1-20261228+gd786aedb7962.zig0.17.1#1",
+      "zip_entries": 36,
       "inner_bin": {
-        "sha256": "1869a4f4ba1539b1b1b08f0081e1d75395628a8df43b9cfdc23abbc20f62ccd9"
+        "sha256": "7e7bfff2c60c92631292b65257251ad2ce90c29acd4a0614b1301c85babf1e7b"
       }
     }
   ]

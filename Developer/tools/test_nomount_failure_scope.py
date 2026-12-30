@@ -81,10 +81,51 @@ static void clear_tree(void) {
   nm_directory_node_put(native_node); native_node=NULL; flush_callbacks();
   assert(!nm_topology_leaves && !nm_topology_anchors && !path_refs && allocated==released && !depth);
 }
+// Use a whiteout so GET_LIST needs no synthetic d_path implementation.
+static const char scoped_path[]="/data/dir/scoped";
+static int scoped_request(bool add,u32 uid,u32 end,u32 lo,u32 hi) {
+  struct nm_payload p={.magic=NOMOUNT_MAGIC_SIG,.cmd=add?NM_CMD_ADD_RULE:NM_CMD_DEL_RULE};
+  const u16 len=sizeof(scoped_path)-1;
+  struct nm_rule_hdr a={NM_FLAG_WHITEOUT,uid,end,lo,hi,len,0};
+  struct nm_del_hdr d={uid,end,lo,hi,len};
+  size_t n=add?sizeof(a):sizeof(d);
+  memcpy(p.buffer,add?(void*)&a:(void*)&d,n);
+  memcpy(p.buffer+n,scoped_path,len);
+  p.data_size=n+len;
+  return nm_execute_payload(&p,sizeof(p.buffer));
+}
+static void only_scope(u32 uid,u32 end,u32 lo,u32 hi) {
+  struct nm_payload p={.magic=NOMOUNT_MAGIC_SIG,.cmd=NM_CMD_GET_LIST};
+  struct nm_rule_hdr h;
+  assert(!nm_execute_payload(&p,sizeof(p.buffer)));
+  assert(p.arg1==1 && p.data_size==sizeof(h)+sizeof(scoped_path)-1);
+  memcpy(&h,p.buffer,sizeof(h));
+  assert(h.uid==uid && h.uid_end==end && h.deny_start==lo && h.deny_end==hi);
+  assert(h.v_len==sizeof(scoped_path)-1 && !h.r_len && !memcmp(p.buffer+sizeof(h),scoped_path,h.v_len));
+}
+static void check_wire_scope(void) {
+  assert(!scoped_request(true,0,~0U,0,0));
+  only_scope(0,0,0,0);
+  assert(!scoped_request(true,0,0,0,0));
+  only_scope(0,0,0,0);
+  assert(!scoped_request(true,123,123,0,0));
+  assert(!scoped_request(false,0,~0U,0,0));
+  only_scope(123,123,0,0);
+  assert(!scoped_request(false,123,123,0,0) && !has_path(scoped_path));
+  assert(scoped_request(true,0,~0U,0,200)==-EINVAL && !has_path(scoped_path));
+  assert(!scoped_request(true,0,~0U,100,200));
+  only_scope(0,~0U,100,200);
+  assert(scoped_request(false,0,~0U,0,0)==-ENOENT);
+  only_scope(0,~0U,100,200);
+  assert(!scoped_request(false,0,~0U,100,200) && !has_path(scoped_path));
+  clear_tree();
+  puts("wire ADD/LIST/DEL: canonical all, default replacement, single UID, exclusions PASS");
+}
 int main(void) {
   assert(!rules_oracle_main());
   nm_topology_ready=true; kf_nm_d_hash_and_lookup=cached_child; kf_nm_shrink_dcache_parent=shrink_parent;
   kf_nm_kern_path=alias_path;
+  check_wire_scope();
   for (fail_stage=1;fail_stage<=3;fail_stage++) {
     api_calls=0;
     assert(!add_request("/data/dir/hidden",true) && !api_calls && has_path("/data/dir/hidden"));
