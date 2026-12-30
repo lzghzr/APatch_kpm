@@ -42,15 +42,12 @@
 
 ### R2 问题分类决定关闭成本
 
-问题单新增 `class` 字段（`identity.json.conventions.issue_classes`）：
+正式问题单记录 `product` 缺陷；报告措辞、计数、索引类笔误直接更正即可。问题单 `class` 字段（`identity.json.conventions.issue_classes`）与历史兼容口径如下：
 
 | 类别 | 范围 | 关闭路径 |
 | --- | --- | --- |
-| `product` | 代码、产物、安全、身份、构建事务 | **不变**：独立复核者 + 关闭条件 + 完整证据链 |
-| `record` | 报告措辞、计数、索引、元数据文字 | owner **一次更正** + **一次独立确认**即关闭；同轮内批量处理；禁止多轮往复 |
-
-`record` 类同样必须留痕：更正前后文字、哈希、确认记录（`reviews[]`，门禁校验已关闭的 `record` 单必须有一次确认）。
-**低风险不等于可静默消失**——只是轮数为 1，不是 0。
+| `product` | 代码、产物、安全、身份、构建事务 | 独立复核者 + 关闭条件 + 完整证据链 |
+| `record`（历史兼容） | 历史已关闭的报告措辞、计数、索引、元数据文字单 | 保留 `reviews[]` 一次确认与 `closed_by != owner` 门禁校验；新发现的文字笔误直接更正 |
 
 ### R3 更正批量窗口
 
@@ -165,3 +162,11 @@ git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"
 
 - 真机测试代理在「多进程并发压力」「需要 App 界面配合」的判据上容易进入等待；这类判据必须预置降级写法（达不到就记实际值 + 原因）。
 - 卡死期间设备侧可能已经完成加载（本次即如此），**不要先假定失败**，先查设备。
+
+## R14 元数据冷热归档
+
+活跃表 `metadata/modules/<module>.json` 只保留当前活跃轮次、最新验收/交付及未关闭问题；历史构建、已关闭问题与退役 `binary_ports` 通过 `python3 tools/archive_metadata.py` 归入冷表 `metadata/archive/modules/<module>.json`，并在活表顶层 `archive` 字段以冷表字节 SHA-256 封签绑定。
+
+- 门禁默认验活表 + 冷表封签与跨表唯一性；`python3 tools/check_repository.py --include-archive` 可全量复验历史冷表记录。
+- `identity.py record` / `import-manifest` 仍同时检查活表与冷表防止重号或覆写；`identity.py verify --instance-id <id>` 在活表未命中时自动回落查冷表。
+- 归档脚本按去重键追加合并并原子写盘，保证幂等且不丢历史数据。

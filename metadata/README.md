@@ -5,7 +5,10 @@
 | 文件 | 内容 |
 | --- | --- |
 | `identity.json` | 流程、路径所有权、平台依赖、判据与约定 |
-| `modules/<module>.json` | 当前版本声明、只追加的构建/验收/交付、独立报告索引与问题状态 |
+| `modules/<module>.json` | 活跃表：当前版本声明、活跃轮次、最新验收/交付、未关闭问题与冷表 `archive` 封签 |
+| `archive/modules/<module>.json` | 冷表：通过 `python3 tools/archive_metadata.py` 归档的历史构建、已关闭问题与退役 `binary_ports`（SHA-256 封签绑定活表） |
+
+运行 `python3 tools/archive_metadata.py` 可幂等执行冷热归档（`--dry-run` 预览）；门禁默认核验活表与冷表封签，加 `--include-archive` 可全量复验冷表历史记录。
 
 ## 模块记录结构
 

@@ -52,9 +52,10 @@ python3 run.py --image B2N-416G_boot.img               # 只对它跑偏移推�
   （冻结输入 → 移走旧产物 → 构建 → 复核输入未变 → 登记）；脏树会被拒，只能 `--allow-dirty` 记为 exploration。
 - **核验要按档位**：`identity.py verify --profile candidate`（候选）/`delivery`（交付）要求指纹可重算、
   参数已捕获、干净提交、产物一致；只检查字段存在不算核验。
-- **问题单范围**：未交接的普通编译错误进开发记录即可；安全、已交接候选、跨角色发现、回归失败必须开正式单并独立复核。
+- **问题单范围**：正式问题单仅记 `product` 缺陷（安全、已交接候选、跨角色发现、回归失败）；未交接的普通编译错误及报告措辞、计数、索引类笔误直接更正即可，历史已关闭 `record` 单保持兼容。
 - **不共享结论来源**：Auditor 不得调用 `kernel_img/offset_harness`、`tools/identity.py` 等实现方/维护方脚本作为审计依据；必须自解析产物字节。审计报告要声明同源风险。
 - **不猜偏移**：偏移推导失败就走降级或报错，禁止按内核版本号分支、禁止猜一个偏移硬上。
+- **真机操作归 Tester**：设备操作与实机报告仅由 Tester 执行；维护者在线仅做守门与验收，不代跑真机。
 - **真机不可靠，死机不自救**：测试中遇到死机/卡死/无响应，**立即停止一切重试**，按 [docs/process/07-escalation-device.md](docs/process/07-escalation-device.md) 采集证据并**通知维护者**。禁止自行改偏移、反复加载、反复重启。
 - **产不可覆盖**：同一 Build ID 的产物不得重建覆盖；重建使用新的空输出目录并产生新 Build ID。
 - **公开文件不写本机信息**：不写本机绝对路径、设备序列号、superkey、抓包内容（测试报告用设备指纹哈希代替序列号）。
@@ -84,6 +85,7 @@ python3 tools/identity.py manifest re_kernel       # Developer/维护者：源�
 python3 tools/build_candidate.py re_kernel --toolchain gcc12.2.1-aarch64-none-elf --target "all debug"   # 冻结输入→构建→登记（脏树拒绝；标签决定工具链）
 python3 tools/selftest_tools.py                    # 工具判据自检（历轮发现的漂移回归）
 python3 tools/freeze_check.py                      # 冻结就绪检查（无干净提交则 Auditor/Tester 无法绑定身份）
+python3 tools/archive_metadata.py                  # 维护者：冷热归档旧构建/已关闭问题（幂等）
 python3 tools/check_repository.py                  # 门禁（结构/链接/身份/版本一致性/卫生）
 python3 tools/check_repository.py --strict         # 维护者验收：产物必须在场且哈希可复算
 python3 Auditor/tools/artifact_audit.py --module re_kernel    # Auditor：独立产物审计

@@ -103,6 +103,40 @@ class Report:
         return 1 if self.failures else 0
 
 
+_JSON_CACHE = {}
+
+
+def _load_json_cached(path):
+    """按 (path, mtime_ns, size) 缓存 JSON 读取，避免跨检查重复反序列化大文件。"""
+    key_path = os.path.abspath(path)
+    st = os.stat(key_path)
+    cache_key = (key_path, st.st_mtime_ns, st.st_size)
+    hit = _JSON_CACHE.get(key_path)
+    if hit and hit[0] == cache_key:
+        return hit[1]
+    with open(key_path, encoding="utf-8") as stream:
+        data = json.load(stream)
+    _JSON_CACHE[key_path] = (cache_key, data)
+    return data
+
+
+def _load_archive_record(record):
+    """读取活跃记录关联的冷表；无归档或路径非法/缺失时返回 {}。"""
+    seal = record.get("archive")
+    if not isinstance(seal, dict):
+        return {}
+    rel = seal.get("path", "")
+    if not isinstance(rel, str) or not rel.startswith("metadata/archive/modules/") or ".." in rel.split("/"):
+        return {}
+    full = os.path.join(REPO, rel)
+    if not os.path.isfile(full):
+        return {}
+    try:
+        return _load_json_cached(full)
+    except (OSError, ValueError):
+        return {}
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -349,7 +383,7 @@ def check_companion_zip_binary(rep):
         if not name.endswith(".json"):
             continue
         try:
-            record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+            record = _load_json_cached(os.path.join(modules_dir, name))
         except (OSError, ValueError):
             continue
         for package in record.get("packages", []):
@@ -406,7 +440,7 @@ def check_metadata_schema(rep):
     problems = []
     identity_path = os.path.join(REPO, "metadata", "identity.json")
     try:
-        identity = json.load(open(identity_path, encoding="utf-8"))
+        identity = _load_json_cached(identity_path)
     except Exception as exc:
         rep.check("metadata_schema", False, f"metadata/identity.json 解析失败: {exc}")
         return
@@ -428,11 +462,14 @@ def check_metadata_schema(rep):
     issue_classes = set(identity.get("conventions", {}).get("issue_classes", []))
     seen_ids = set()
     for name in module_files:
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+        record = _load_json_cached(os.path.join(modules_dir, name))
         for key in ("module", "status", "version_declared", "version_sources", "builds", "issues"):
             if key not in record:
                 problems.append(f"{name} 缺字段 {key}")
+        hot_iids = set()
         for build in record.get("builds", []):
+            if build.get("instance_id"):
+                hot_iids.add(build["instance_id"])
             for key in ("build_id", "instance_id", "source_commit", "source_tree_sha256",
                         "fingerprint_sha256", "toolchain", "kernelpatch_commit", "recipe",
                         "sources", "artifacts"):
@@ -441,6 +478,48 @@ def check_metadata_schema(rep):
             for art in build.get("artifacts", []):
                 if not re.fullmatch(r"[0-9a-f]{64}", art.get("sha256", "")):
                     problems.append(f"{name}:{build.get('build_id')} 产物 {art.get('name')} 的 sha256 不合法")
+        seal = record.get("archive")
+        if seal is not None:
+            if not isinstance(seal, dict):
+                problems.append(f"{name}: archive 封签必须是对象")
+            else:
+                rel = seal.get("path", "")
+                expected_sha = seal.get("sha256", "")
+                if (not isinstance(rel, str)
+                        or not rel.startswith("metadata/archive/modules/")
+                        or rel.startswith("/")
+                        or ".." in rel.split("/")):
+                    problems.append(f"{name}: archive.path 非法 {rel!r}")
+                else:
+                    full_arch = os.path.join(REPO, rel)
+                    if not os.path.isfile(full_arch):
+                        problems.append(f"{name}: archive 冷表缺失 {rel}")
+                    elif not re.fullmatch(r"[0-9a-f]{64}", str(expected_sha)):
+                        problems.append(f"{name}: archive.sha256 非法 {expected_sha!r}")
+                    else:
+                        actual_sha = sha256_file(full_arch)
+                        if actual_sha != expected_sha:
+                            problems.append(f"{name}: archive 冷表封签不匹配（记录 {expected_sha[:12]}，实际 {actual_sha[:12]}）")
+                        else:
+                            try:
+                                arch = _load_json_cached(full_arch)
+                            except (OSError, ValueError) as exc:
+                                problems.append(f"{name}: archive 冷表解析失败: {exc}")
+                                arch = None
+                            if isinstance(arch, dict):
+                                arch_iids = set()
+                                for ab in arch.get("builds", []) or []:
+                                    aiid = ab.get("instance_id")
+                                    if aiid and aiid in hot_iids:
+                                        problems.append(f"{name}: 冷热表 instance_id 重复 {aiid}")
+                                    if aiid:
+                                        arch_iids.add(aiid)
+                                for ai in arch.get("issues", []) or []:
+                                    aid = ai.get("id")
+                                    if aid in seen_ids:
+                                        problems.append(f"{name}: 冷热表 issue 编号重复 {aid}")
+                                    if aid:
+                                        seen_ids.add(aid)
         for issue in record.get("issues", []):
             for key in ("id", "severity", "owner", "status", "title", "evidence"):
                 if key not in issue:
@@ -516,7 +595,7 @@ def load_identity_module():
     return load_module_from("identity.py", "dsh_identity")
 
 
-def check_identity_hashes(rep, strict):
+def check_identity_hashes(rep, strict, include_archive=False):
     modules_dir = os.path.join(REPO, "metadata", "modules")
     if not os.path.isdir(modules_dir):
         rep.check("identity_hashes", False, "metadata/modules 不存在")
@@ -527,13 +606,17 @@ def check_identity_hashes(rep, strict):
         rep.check("identity_hashes", False, f"无法加载 tools/identity.py: {exc}")
         return
     mismatches, missing, retained_gaps, verified, instances = [], [], [], 0, set()
-    records = 0
+    records, cold_total = 0, 0
     for name in sorted(os.listdir(modules_dir)):
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
-        records += len(record.get("builds", []))
-        for build in record.get("builds", []):
+        record = _load_json_cached(os.path.join(modules_dir, name))
+        arch = _load_archive_record(record)
+        cold_builds = arch.get("builds", []) or []
+        cold_total += len(cold_builds)
+        builds_to_check = (record.get("builds", []) or []) + (cold_builds if include_archive else [])
+        records += len(builds_to_check)
+        for build in builds_to_check:
             iid = build.get("instance_id")
             if iid in instances:
                 mismatches.append(f"instance_id 重复: {iid}")
@@ -553,10 +636,12 @@ def check_identity_hashes(rep, strict):
                 else:
                     mismatches.append(f"{iid}: {problem}")
             verified += result.get("artifacts_verified", 0)
-    if not records and not instances:
+    if not records and not cold_total and not instances:
         rep.check("identity_hashes", False, "metadata/modules 下没有构建记录（接手时先建登记或转入交接清单）")
         return
     detail = f"{records} 条构建记录 / 复算 {verified} 份产物"
+    if cold_total and not include_archive:
+        detail += f"（另 {cold_total} 条已封签在冷表，--include-archive 可全量复验）"
     if mismatches:
         detail += "；" + "; ".join(mismatches[:3])
     if missing:
@@ -624,7 +709,7 @@ def check_version_consistency(rep):
     for name in sorted(os.listdir(modules_dir)):
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+        record = _load_json_cached(os.path.join(modules_dir, name))
         module = record["module"]
         archived = record.get("status") == "archived"
         if archived:
@@ -726,22 +811,26 @@ def check_version_consistency(rep):
     rep.check("version_consistency", not problems, detail)
 
 
-def check_acceptance(rep):
+def check_acceptance(rep, include_archive=False):
     """验收结论必须绑定具体实例：instance_id + source_commit + fingerprint + 产物哈希。"""
     modules_dir = os.path.join(REPO, "metadata", "modules")
     problems, checked = [], 0
     for name in sorted(os.listdir(modules_dir)) if os.path.isdir(modules_dir) else []:
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
-        for acceptance in load_identity_module().acceptance_records(record):
+        record = _load_json_cached(os.path.join(modules_dir, name))
+        arch = _load_archive_record(record)
+        all_builds = {b.get("instance_id"): b for b in (record.get("builds", []) or []) + (arch.get("builds", []) or [])}
+        items = load_identity_module().acceptance_records(record)
+        if include_archive:
+            items = items + (arch.get("acceptances", []) or [])
+        for acceptance in items:
             checked += 1
             for key in ("instance_id", "source_commit", "fingerprint_sha256", "artifacts",
                         "accepted_by", "accepted_at"):
                 if key not in acceptance:
                     problems.append(f"{name}: acceptance 缺字段 {key}")
-            entry = next((b for b in record.get("builds", [])
-                          if b.get("instance_id") == acceptance.get("instance_id")), None)
+            entry = all_builds.get(acceptance.get("instance_id"))
             if entry is None:
                 problems.append(f"{name}: acceptance 指向的实例不存在 {acceptance.get('instance_id')}")
                 continue
@@ -781,7 +870,7 @@ def check_tool_selftest(rep):
     rep.check("tool_selftest", not failed, detail)
 
 
-def check_delivery_binding(rep):
+def check_delivery_binding(rep, include_archive=False):
     """交付绑定必须绑定实例与签名提交；不一致直接失败，尚未交付只提示。"""
     modules_dir = os.path.join(REPO, "metadata", "modules")
     if not os.path.isdir(modules_dir):
@@ -796,15 +885,19 @@ def check_delivery_binding(rep):
     for name in sorted(os.listdir(modules_dir)):
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
-        for binding in record.get("deliveries", []):
+        record = _load_json_cached(os.path.join(modules_dir, name))
+        arch = _load_archive_record(record)
+        all_builds = {b.get("instance_id"): b for b in (record.get("builds", []) or []) + (arch.get("builds", []) or [])}
+        items = list(record.get("deliveries", []) or [])
+        if include_archive:
+            items.extend(arch.get("deliveries", []) or [])
+        for binding in items:
             checked += 1
             for key in ("instance_id", "fingerprint_sha256", "source_commit", "delivery_commit",
                         "artifacts", "signature_verified", "bound_by", "bound_at"):
                 if key not in binding:
                     problems.append(f"{name}: 交付绑定缺字段 {key}")
-            entry = next((b for b in record.get("builds", [])
-                          if b.get("instance_id") == binding.get("instance_id")), None)
+            entry = all_builds.get(binding.get("instance_id"))
             if entry is None:
                 problems.append(f"{name}: 交付绑定指向不存在的实例 {binding.get('instance_id')}")
             else:
@@ -868,13 +961,17 @@ def check_handoff_registration(rep):
             meta_path = os.path.join(REPO, "metadata", "modules", f"{module}.json") if module else None
             if not meta_path or not os.path.isfile(meta_path):
                 continue
-            meta = json.load(open(meta_path, encoding="utf-8"))
+            meta = _load_json_cached(meta_path)
             if meta.get("status") == "archived":
                 # 已归档模块的产物与交接保留为历史证据，不再要求重新导入。
                 continue
-            instances = {b.get("instance_id") for b in meta.get("builds", [])}
-            ports = {(p.get("derived", {}).get("sha256"), _handoff_target(p))
-                     for p in meta.get("binary_ports", [])}
+            arch = _load_archive_record(meta)
+            instances = ({b.get("instance_id") for b in meta.get("builds", [])}
+                         | {b.get("instance_id") for b in arch.get("builds", [])})
+            ports = ({(p.get("derived", {}).get("sha256"), _handoff_target(p))
+                      for p in meta.get("binary_ports", [])}
+                     | {(p.get("derived", {}).get("sha256"), _handoff_target(p))
+                        for p in arch.get("binary_ports", [])})
             fallback_target = _handoff_target(payload)  # 旧形态：目标写在清单顶层
             for build in payload.get("builds") or []:
                 checked += 1
@@ -992,7 +1089,7 @@ def identity_token_problems():
     for name in sorted(os.listdir(modules_dir)) if os.path.isdir(modules_dir) else []:
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+        record = _load_json_cached(os.path.join(modules_dir, name))
         for field, key, value in structured_items(record):
             if key not in COMMIT_FIELD_NAMES or not isinstance(value, str):
                 continue
@@ -1114,7 +1211,7 @@ def check_report_integrity(rep, strict):
     for name in sorted(os.listdir(modules_dir)) if os.path.isdir(modules_dir) else []:
         if not name.endswith(".json"):
             continue
-        record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+        record = _load_json_cached(os.path.join(modules_dir, name))
         items = record.get("report_versions")
         if not items and "report_versions" not in record:
             uncovered.append(name[:-5])
@@ -1334,18 +1431,21 @@ def check_record_coverage(rep):
             if not name.endswith(".json"):
                 continue
             try:
-                record = json.load(open(os.path.join(modules_dir, name), encoding="utf-8"))
+                record = _load_json_cached(os.path.join(modules_dir, name))
             except Exception:
                 continue
-            ids = {b.get("instance_id") for b in record.get("builds", []) or []}
+            arch = _load_archive_record(record)
+            ids = ({b.get("instance_id") for b in record.get("builds", []) or []}
+                   | {b.get("instance_id") for b in arch.get("builds", []) or []})
             for iid in ids:
                 if iid:
                     built[iid] = name[:-5]
             seen = set()
-            for key in ("audits", "device_tests", "acceptances"):
-                for entry in record.get(key, []) or []:
-                    if entry.get("instance_id"):
-                        seen.add(entry["instance_id"])
+            for src in (record, arch):
+                for key in ("audits", "device_tests", "acceptances"):
+                    for entry in src.get(key, []) or []:
+                        if entry.get("instance_id"):
+                            seen.add(entry["instance_id"])
             recorded.update({iid: seen for iid in ids})
     report_dirs = [os.path.join(REPO, "Auditor", "reports"), os.path.join(REPO, "Tester", "reports")]
     missing = {}
@@ -1437,6 +1537,7 @@ def check_kfunc_binding(rep):
 def main():
     ap = argparse.ArgumentParser(description="仓库门禁")
     ap.add_argument("--strict", action="store_true", help="产物必须在场且哈希可复算")
+    ap.add_argument("--include-archive", action="store_true", help="全量复验 metadata/archive/modules/ 下的冷表记录")
     ap.add_argument("--portable", action="store_true",
                     help="便携模式：跳过依赖本地材料（metadata/、报告、产物）的检查，供克隆后自检使用")
     args = ap.parse_args()
@@ -1466,10 +1567,10 @@ def main():
     check_companion_zip_binary(rep)
     check_metadata_schema(rep)
     check_report_integrity(rep, args.strict)
-    check_identity_hashes(rep, args.strict)
+    check_identity_hashes(rep, args.strict, include_archive=args.include_archive)
     check_version_consistency(rep)
-    check_acceptance(rep)
-    check_delivery_binding(rep)
+    check_acceptance(rep, include_archive=args.include_archive)
+    check_delivery_binding(rep, include_archive=args.include_archive)
     check_tool_selftest(rep)
     check_developer_artifacts(rep)
     check_handoff_registration(rep)

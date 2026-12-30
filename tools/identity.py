@@ -106,14 +106,16 @@ def git(args, cwd=None, strict=False):
 
 _GITLINK_CACHE = {}
 _BLOB_CACHE = {}
+_COMMIT_CACHE = {}
 _TREE_CACHE = {}
 _SUBMODULE_REPO_CACHE = {}
 
 
 def gitlink_map(commit):
     """一次 ls-tree -r 取该提交里所有 gitlink（子模块）路径 → 冻结的子模块提交。"""
-    if commit in _GITLINK_CACHE:
-        return _GITLINK_CACHE[commit]
+    cache_key = (str(REPO), commit)
+    if cache_key in _GITLINK_CACHE:
+        return _GITLINK_CACHE[cache_key]
     links = {}
     out = git(["ls-tree", "-r", commit], cwd=REPO)
     for line in out.splitlines():
@@ -121,7 +123,7 @@ def gitlink_map(commit):
         fields = meta.split()
         if len(fields) == 3 and fields[0] == "160000" and fields[1] == "commit":
             links[path] = fields[2]
-    _GITLINK_CACHE[commit] = links
+    _GITLINK_CACHE[cache_key] = links
     return links
 
 
@@ -214,8 +216,9 @@ def blobs_at(commit, relpaths, filters=False):
     if not commit:
         return {rel: None for rel in relpaths}
     pending, result = [], {}
+    repo_key = str(REPO)
     for rel in relpaths:
-        key = (commit, rel, filters)
+        key = (repo_key, commit, rel, filters)
         if key in _BLOB_CACHE:
             result[rel] = _BLOB_CACHE[key]
         else:
@@ -241,15 +244,20 @@ def blobs_at(commit, relpaths, filters=False):
             for rel, inner in items:
                 result[rel] = got.get(inner)
     for rel in pending:
-        _BLOB_CACHE[(commit, rel, filters)] = result.get(rel)
+        _BLOB_CACHE[(repo_key, commit, rel, filters)] = result.get(rel)
     return result
 
 
 def commit_exists(sha):
     if not sha:
         return False
-    return subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"{sha}^{{commit}}"],
-                          capture_output=True).returncode == 0
+    cache_key = (str(REPO), sha)
+    if cache_key in _COMMIT_CACHE:
+        return _COMMIT_CACHE[cache_key]
+    ok = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"{sha}^{{commit}}"],
+                        capture_output=True).returncode == 0
+    _COMMIT_CACHE[cache_key] = ok
+    return ok
 
 
 def is_ancestor(older, newer):
@@ -563,6 +571,17 @@ def records_path(module):
     return REPO / "metadata" / "modules" / f"{module}.json"
 
 
+def archive_path(module):
+    return REPO / "metadata" / "archive" / "modules" / f"{module}.json"
+
+
+def load_archived_record(module):
+    path = archive_path(module)
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def load_record(module, required=True):
     path = records_path(module)
     if not path.is_file():
@@ -849,6 +868,8 @@ def record_locked(args):
     if True:
         record = load_record(args.module, required=args.handoff is None) or {"builds": []}
         record.setdefault("builds", [])
+        archived_builds = load_archived_record(args.module).get("builds", [])
+        known_builds = record["builds"] + archived_builds
 
         # 产物必须由这份输入构建：登记前再确认输入没变（build_candidate 会传入期望树）
         if args.expect_source_tree:
@@ -895,11 +916,11 @@ def record_locked(args):
                 if check["problems"]:
                     problems.extend(check["problems"])
                     continue
-            prior = [b for b in record["builds"] if entry_ids(b) & entry_ids(entry)]
+            prior = [b for b in known_builds if entry_ids(b) & entry_ids(entry)]
             if any(same_recipe(p, entry) for p in prior) and not args.new_instance:
                 unchanged.append(entry["build_id"])
                 continue
-            reason = conflict_reason(record["builds"], entry)
+            reason = conflict_reason(known_builds, entry)
             if reason:
                 problems.append(reason)
                 continue
@@ -985,6 +1006,8 @@ def cmd_import_manifest(args):
     with module_lock(module):
         record = load_record(module)
         builds = record.setdefault("builds", [])
+        archived_builds = load_archived_record(module).get("builds", [])
+        known_builds = builds + archived_builds
         imported, skipped, problems = 0, 0, []
         for entry in payload.get("builds", []):
             entry = dict(entry)
@@ -992,7 +1015,7 @@ def cmd_import_manifest(args):
             if not iid:
                 problems.append(f"{entry.get('build_id')}: 清单缺少 instance_id（请用新版 tools/identity.py 生成）")
                 continue
-            existing = next((b for b in builds if b.get("instance_id") == iid), None)
+            existing = next((b for b in known_builds if b.get("instance_id") == iid), None)
             if existing:
                 if (existing.get("fingerprint_sha256") != entry.get("fingerprint_sha256")
                         or artifact_map(existing) != artifact_map(entry)
@@ -1011,7 +1034,7 @@ def cmd_import_manifest(args):
                     problems.append(f"{iid}: 归档产物不在场 {art.get('path')}（清单与 artifacts/<instance_id>/ 需一起转移）")
                 elif sha256_file(target) != art["sha256"]:
                     problems.append(f"{iid}: 归档产物哈希不一致 {art.get('path')}")
-            reason = conflict_reason(builds, entry)
+            reason = conflict_reason(known_builds, entry)
             if reason:
                 problems.append(reason)
                 continue
@@ -1023,6 +1046,7 @@ def cmd_import_manifest(args):
             entry["recorded_at"] = entry["imported_at"] = utcnow()
             entry["handoff_manifest"] = str(path.relative_to(REPO)) if str(path).startswith(str(REPO)) else str(path)
             builds.append(entry)          # 保留原 instance_id 与 artifacts[].path
+            known_builds.append(entry)
             imported += 1
         if problems:
             for problem in problems:
@@ -1342,13 +1366,25 @@ def cmd_verify(args):
             if not args.json:
                 print(f"note: {module}: 已归档，跳过产物核验（--include-archived 可纳入）", file=sys.stderr)
             continue
-        for entry in record.get("builds", []):
+        archived = load_archived_record(module)
+        all_deliveries = (record.get("deliveries", []) or []) + (archived.get("deliveries", []) or [])
+        hot_builds = record.get("builds", []) or []
+        cold_builds = archived.get("builds", []) or []
+        if getattr(args, "include_archived", False):
+            candidate_builds = hot_builds + cold_builds
+        elif args.instance_id:
+            # 指定实例时优先查活表，未命中自动回落查冷表
+            matched_hot = [b for b in hot_builds if b.get("instance_id") == args.instance_id]
+            candidate_builds = matched_hot if matched_hot else [b for b in cold_builds if b.get("instance_id") == args.instance_id]
+        else:
+            candidate_builds = hot_builds
+        for entry in candidate_builds:
             if args.instance_id and entry.get("instance_id") != args.instance_id:
                 continue
             if not args.instance_id and args.profile != "exploration" and entry.get("kind") == "exploration":
                 continue
             result = verify_build(entry, worktree=args.worktree, check_build_args=args.check_build_args,
-                                  profile=args.profile, deliveries=record.get("deliveries", []))
+                                  profile=args.profile, deliveries=all_deliveries)
             results.append(result)
             problems_total += len(result["problems"])
             verified_total += result.get("artifacts_verified", 0)

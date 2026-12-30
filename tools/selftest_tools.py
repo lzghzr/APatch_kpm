@@ -1498,7 +1498,155 @@ def _run_checks():
     # KP 填充槽绑定：`kf_mem*` 为 DEF 必须失败（AUD-055 那类「装不上但身份核验通过」）。
     kf_cases = _kfunc_binding_cases(gate)
     results.append(("kfunc_binding", all(kf_cases.values()), str(kf_cases)))
+
+    # 元数据冷热归档封签与跨表核验（R14）。
+    arch_cases = _metadata_archive_seal_cases(gate, identity)
+    results.append(("metadata_archive_seal", all(arch_cases.values()), str(arch_cases)))
     return results
+
+
+def _metadata_archive_seal_cases(gate, ident):
+    import hashlib
+    root = Path(make_tmp("selftest-meta-archive-"))
+    (root / "metadata" / "modules").mkdir(parents=True)
+    (root / "metadata" / "archive" / "modules").mkdir(parents=True)
+    (root / "Developer" / "reports" / "handoffs").mkdir(parents=True)
+    (root / "artifacts" / "amod-1.0+g111111111111.r22222222.kp3333333.gcc#1").mkdir(parents=True)
+    (root / "metadata" / "identity.json").write_text(json.dumps({
+        "process": "tri-role", "process_version": "1", "gate": {}, "ownership": {}, "paths": {},
+        "conventions": {
+            "severities": ["高"], "issue_statuses": ["open", "closed"],
+            "issue_owners": ["Developer"], "issue_prefixes": ["DEV"],
+            "issue_frequencies": ["未知"], "issue_confidences": ["已确认"],
+            "issue_classes": ["product", "record"],
+        },
+    }))
+    # 建一个最小 git 提交以供 verify_build 复算
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "t"], check=True)
+    (root / "amod").mkdir()
+    src_file = root / "amod" / "a.c"
+    src_file.write_text("int x;\n")
+    subprocess.run(["git", "-C", str(root), "add", "amod/a.c"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "--no-gpg-sign", "-q", "-m", "init"], check=True)
+    commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    src_sha = hashlib.sha256(src_file.read_bytes()).hexdigest()
+    tree_sha = ident.source_tree_sha256_from_files([("amod/a.c", src_sha)])
+    kp_commit = "3" * 40
+    build_id, fp = ident.build_id_of("amod", "1.0", "base", tree_sha, "gcc", kp_commit, "4" * 64)
+    iid = f"{build_id}#1"
+    art_dir = root / "artifacts" / iid
+    art_dir.mkdir(parents=True, exist_ok=True)
+    art_file = art_dir / "amod_1.0.kpm"
+    art_file.write_bytes(b"fake-kpm")
+    art_sha = hashlib.sha256(b"fake-kpm").hexdigest()
+    cold_build = {
+        "module": "amod", "version": "1.0", "variant": "base", "kind": "candidate",
+        "build_id": build_id, "instance_id": iid, "source_commit": commit,
+        "source_dirty": False, "source_tree_sha256": tree_sha,
+        "sources": [{"path": "amod/a.c", "sha256": src_sha}],
+        "toolchain": "gcc", "kernelpatch_commit": kp_commit,
+        "fingerprint_sha256": fp,
+        "recipe": {"captured": True, "returncode": 0, "dry_run_sha256": "4" * 64, "compiler_sha256": "5" * 64},
+        "build_transaction": {
+            "source_commit": commit, "source_tree_sha256": tree_sha,
+            "kernelpatch_commit": kp_commit, "recipe_sha256": "4" * 64,
+            "input_unchanged": True, "returncode": 0,
+        },
+        "artifacts": [{"name": "amod_1.0.kpm", "path": f"artifacts/{iid}/amod_1.0.kpm", "sha256": art_sha}],
+    }
+    cold_issue = {
+        "id": "DEV-900", "severity": "高", "owner": "Developer", "status": "closed",
+        "closed_by": "Auditor", "resolution": "done", "title": "old", "evidence": "e",
+    }
+    cold_path = root / "metadata" / "archive" / "modules" / "amod.json"
+    cold_bytes = (json.dumps({"module": "amod", "archive_schema": 1, "builds": [cold_build],
+                              "issues": [cold_issue], "binary_ports": []}, indent=2) + "\n").encode()
+    cold_path.write_bytes(cold_bytes)
+    cold_sha = hashlib.sha256(cold_bytes).hexdigest()
+    hot_path = root / "metadata" / "modules" / "amod.json"
+    hot_record = {
+        "module": "amod", "status": "candidate", "version_declared": "1.0",
+        "version_sources": {}, "builds": [], "issues": [],
+        "archive": {"path": "metadata/archive/modules/amod.json", "sha256": cold_sha,
+                    "builds": 1, "issues": 1, "binary_ports": 0},
+    }
+    hot_path.write_text(json.dumps(hot_record, indent=2) + "\n")
+    handoff_file = root / "Developer" / "reports" / "handoffs" / "h.json"
+    handoff_file.write_text(json.dumps({
+        "module": "amod", "handoff_by": "Developer", "handoff_at": "2026-12-29T00:00:00Z",
+        "builds": [cold_build],
+    }))
+
+    saved_gate_repo, saved_ident_repo = gate.REPO, ident.REPO
+    out = {}
+    try:
+        gate.REPO, ident.REPO = str(root), root
+        # 正例：封签匹配通过 metadata_schema + handoff_registration 认冷表
+        rep = gate.Report()
+        gate.check_metadata_schema(rep)
+        out["valid_seal_schema"] = not rep.failures
+        rep = gate.Report()
+        gate.check_handoff_registration(rep)
+        out["handoff_sees_cold"] = not rep.failures
+        # 正例：冷表 verify --instance-id 回落命中
+        class _Args:
+            module = "amod"
+            instance_id = iid
+            profile = "candidate"
+            worktree = False
+            check_build_args = False
+            include_archived = False
+            json = True
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_verify = ident.cmd_verify(_Args())
+        out["verify_cold_fallback"] = (rc_verify == 0)
+        # 正例：import-manifest 对冷表同配方幂等跳过
+        class _Imp:
+            path = str(handoff_file)
+            by = "维护者"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_dup = ident.cmd_import_manifest(_Imp())
+        out["import_cold_idempotent"] = (rc_dup == 0 and "跳过重复 1" in buf.getvalue())
+        # 反例：同 build_id 不同哈希必须拒绝
+        bad_build = json.loads(json.dumps(cold_build))
+        bad_build["instance_id"] = f"{build_id}#2"
+        bad_build["artifacts"][0]["sha256"] = "9" * 64
+        bad_h = root / "Developer" / "reports" / "handoffs" / "h_bad.json"
+        bad_h.write_text(json.dumps({
+            "module": "amod", "handoff_by": "Developer", "handoff_at": "2026-12-29T00:00:00Z",
+            "builds": [bad_build],
+        }))
+        _Imp.path = str(bad_h)
+        import contextlib
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc_bad = ident.cmd_import_manifest(_Imp())
+        out["import_cold_conflict_rejected"] = (rc_bad == 3)
+        # 反例：冷热表 issue 编号重复必须失败
+        dup_hot = json.loads(json.dumps(hot_record))
+        dup_hot["issues"] = [{
+            "id": "DEV-900", "severity": "高", "owner": "Developer", "status": "open",
+            "closure": "c", "title": "dup", "evidence": "e",
+        }]
+        hot_path.write_text(json.dumps(dup_hot))
+        rep = gate.Report()
+        gate.check_metadata_schema(rep)
+        out["dup_issue_rejected"] = any("编号重复" in f for f in rep.failures)
+        # 反例：篡改冷表字节必须失败
+        hot_path.write_text(json.dumps(hot_record))
+        cold_path.write_bytes(cold_bytes + b" ")
+        rep = gate.Report()
+        gate.check_metadata_schema(rep)
+        out["tampered_seal_rejected"] = any("封签不匹配" in f for f in rep.failures)
+    finally:
+        gate.REPO, ident.REPO = saved_gate_repo, saved_ident_repo
+    return out
 
 
 def run_checks():

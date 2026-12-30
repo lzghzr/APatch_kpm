@@ -25,7 +25,7 @@
 | Auditor 只读网络 | 可以为上游核对（KernelPatch 导出符号、内核源码）拉取公开仓库与文档 | 仅读；不上传、不外发语料/设备数据；引用外部结论要标 URL 与访问时间 |
 | 角色检查点提交 | 三角色在本地 `dev` 分支的**自己拥有的路径**内创建**无签名检查点提交**：源码用 `git add`，报告/回执/交接清单用 `git add -f`，再 `git commit --no-gpg-sign -m "checkpoint(<角色>): <产物>"`（见 [01-identity.md](01-identity.md) 与 [08-review-economics.md](08-review-economics.md) R8） | 仅限本地 `dev` 无签名检查点（`main` 上不执行 `git add -f`）；不得 `tag`/`push`、不得 `checkout/restore/reset/stash/clean`、不得提交他人文件或 `local/`/`artifacts/`/`metadata/`；交付级签名提交 D 由维护者在 `main` 产出 |
 | Auditor 版本控制 | 需要改他人文件时走 `git format-patch` 补丁建议；可做自己路径内的无签名检查点提交（见上一行） | 不做签名提交与 `tag`/`push`；不执行 `checkout/restore/reset/stash/clean` |
-| Auditor 设备与密钥 | 真机操作与 superkey 属 Tester/维护者域 | 不碰设备、不读取或落盘密钥/设备标识 |
+| Auditor 设备与密钥 | 真机操作归 Tester | 不碰设备、不读取或落盘密钥/设备标识 |
 
 ## 所有权表（本仓库路径）
 
@@ -55,6 +55,8 @@ CI 构建规则（`.github/workflows/build-kpm.yml`）：**只构建「有 Makef
 | C8 公开文件卫生 | 报告不写本机绝对路径、设备序列号、superkey、抓包内容 |
 
 ### Tester 授权与边界
+
+真机任务由 Tester 在目标设备上执行，涵盖预检、测试、取证、清理与报告。
 
 | 编号 | 授权 / 约束 | 内容与边界 |
 | --- | --- | --- |

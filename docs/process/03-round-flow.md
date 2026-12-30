@@ -106,7 +106,7 @@ python3 Auditor/tools/static_scan.py <module>
   2. 设备窗口极短且该轮**不修改设备状态**（纯读取类验证），可并行。
 - 本条不适用于"审计尚未开始就派测试"——那属于违反前置，不是并行。
 
-维护者在线，先确认 candidate 核验、独立审计和目标用例的风险处置。Tester 对照登记表复算待推送产物哈希，
+真机测试由 Tester 在目标设备上执行。维护者在线，先确认 candidate 核验、独立审计和目标用例的风险处置。Tester 对照登记表复算待推送产物哈希，
 确认 source_commit 与 instance_id 后才加载；工具自动骨架中的身份和结论须人工核对。
 
 ```bash
